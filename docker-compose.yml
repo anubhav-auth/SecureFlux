@@ -1,0 +1,33 @@
+services:
+  # Source Database
+  postgres:
+    image: postgres:15-alpine
+    container_name: synq-postgres
+    environment:
+      POSTGRES_USER: user
+      POSTGRES_PASSWORD: password
+      POSTGRES_DB: source_db
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U user -d source_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  # Destination Database
+  mysql:
+    image: mysql:8.0
+    container_name: synq-mysql
+    environment:
+      MYSQL_ROOT_PASSWORD: rootpassword
+      MYSQL_DATABASE: dest_db
+      MYSQL_USER: user
+      MYSQL_PASSWORD: password
+    ports:
+      - "3306:3306"
+    healthcheck:
+      test: ["CMD", "mysqladmin" ,"ping", "-h", "localhost"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
