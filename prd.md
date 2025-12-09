@@ -1349,6 +1349,20 @@ A concise evaluation of existing tools clarifies SecureFlux’s differentiation 
 #### Log Schema
 Structured JSON logs ensure deterministic machine parsing:
 
+```json
+{
+  "timestamp": "...",
+  "level": "info",
+  "component": "loader",
+  "table": "orders",
+  "batch_id": "batch-000123",
+  "message": "insert completed",
+  "context": {
+    "rows": 5000,
+    "duration_ms": 42
+  }
+}
+
 
 #### Correlation IDs
 
@@ -1366,19 +1380,6 @@ Structured JSON logs ensure deterministic machine parsing:
 
 -   Links DLQ entries, errors, and performance metrics back to an exact batch.
 
-```json
-{
-  "timestamp": "...",
-  "level": "info",
-  "component": "loader",
-  "table": "orders",
-  "batch_id": "batch-000123",
-  "message": "insert completed",
-  "context": {
-    "rows": 5000,
-    "duration_ms": 42
-  }
-}
 
 * * * * *
 
