@@ -1362,6 +1362,7 @@ Structured JSON logs ensure deterministic machine parsing:
     "duration_ms": 42
   }
 }
+```
 
 
 #### Correlation IDs
