@@ -1,4 +1,4 @@
-# SecureFlux: Product Requirements Document
+# Synq: Product Requirements Document
 
 **Document Version:** 1.0
 **Status:** Approved for Development
@@ -11,7 +11,7 @@
 
 ### 1.1 Product Definition
 
-SecureFlux is a command-line database migration tool that transfers data between PostgreSQL and MySQL databases using in-memory streaming. It is a single, statically-compiled Go binary with zero external runtime dependencies.
+Synq is a command-line database migration tool that transfers data between PostgreSQL and MySQL databases using in-memory streaming. It is a single, statically-compiled Go binary with zero external runtime dependencies.
 
 ### 1.2 Target Users
 
@@ -36,7 +36,7 @@ Database migration between heterogeneous systems presents four specific challeng
 
 ### 1.4 Value Delivered
 
-| Problem | SecureFlux Solution | Measurable Benefit |
+| Problem | Synq Solution | Measurable Benefit |
 |---------|--------------------|--------------------|
 | Disk I/O bottleneck | Stream data through fixed-size memory buffers | Zero intermediate files; constant memory usage |
 | FK ordering failures | Automatic topological sort of tables | Zero manual ordering; no FK violations |
@@ -45,12 +45,12 @@ Database migration between heterogeneous systems presents four specific challeng
 
 ### 1.5 Product Boundaries
 
-**SecureFlux IS:**
+**Synq IS:**
 - A batch migration tool for one-time or scheduled transfers
 - A CLI application for automation and scripting
 - A single-binary deployment with no dependencies
 
-**SecureFlux IS NOT:**
+**Synq IS NOT:**
 - A real-time Change Data Capture (CDC) system
 - A database replication tool
 - A schema design or DDL generation tool
@@ -67,8 +67,8 @@ Database migration between heterogeneous systems presents four specific challeng
 
 **Workflow:**
 1. Developer downloads latest PostgreSQL backup to staging server
-2. Developer runs SecureFlux with source pointing to staging PG, destination to local MySQL
-3. SecureFlux automatically orders tables by FK dependencies
+2. Developer runs Synq with source pointing to staging PG, destination to local MySQL
+3. Synq automatically orders tables by FK dependencies
 4. Data streams through memory; no files created
 5. Developer receives summary: 50,000 rows migrated, 3 rows in DLQ, 45 seconds elapsed
 6. Developer inspects DLQ file, fixes 3 malformed records manually
@@ -88,9 +88,9 @@ Database migration between heterogeneous systems presents four specific challeng
 **Workflow:**
 1. DBA verifies destination schema exists in MySQL
 2. DBA creates `config.yaml` with column transformations (lowercase emails, drop legacy columns)
-3. DBA runs SecureFlux in dry-run mode to validate connectivity and schema compatibility
+3. DBA runs Synq in dry-run mode to validate connectivity and schema compatibility
 4. DBA runs full migration during maintenance window
-5. SecureFlux displays real-time progress: rows/sec, ETA, current table
+5. Synq displays real-time progress: rows/sec, ETA, current table
 6. Migration completes; DBA reviews JSON summary report
 7. DBA processes DLQ file for 150 failed rows (0.0015% failure rate)
 
@@ -108,9 +108,9 @@ Database migration between heterogeneous systems presents four specific challeng
 **Context:** Automated pipeline needs to reset test database before integration test suite runs.
 
 **Workflow:**
-1. Pipeline downloads SecureFlux binary (single `curl` command)
+1. Pipeline downloads Synq binary (single `curl` command)
 2. Pipeline executes migration with `--quiet` flag for machine-readable output
-3. SecureFlux exits with code 0 on success, non-zero on failure
+3. Synq exits with code 0 on success, non-zero on failure
 4. Pipeline parses JSON summary for row counts
 5. Pipeline proceeds to test execution
 
@@ -128,7 +128,7 @@ Database migration between heterogeneous systems presents four specific challeng
 **Context:** Before migrating customer database, need to identify tables containing PII for compliance review.
 
 **Workflow:**
-1. Data Engineer runs SecureFlux in audit mode against source database
+1. Data Engineer runs Synq in audit mode against source database
 2. Tool scans all tables, detecting email patterns, phone numbers, potential SSNs, credit card numbers (Luhn-validated)
 3. Tool generates JSON report: table name, column name, pattern type, occurrence count
 4. Data Engineer reviews report, flags tables requiring masking transformations
