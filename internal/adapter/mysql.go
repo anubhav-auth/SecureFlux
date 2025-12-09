@@ -1,0 +1,119 @@
+package adapter
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+
+	_ "github.com/go-sql-driver/mysql"
+)
+
+type MySQLAdapter struct {
+	db *sql.DB
+}
+
+func NewMySQLAdapter() *MySQLAdapter {
+	return &MySQLAdapter{}
+}
+
+func (m *MySQLAdapter) Open(ctx context.Context, dsn string) error {
+	db, err := sql.Open("mysql", dsn)
+	if err != nil {
+		return fmt.Errorf("failed to open mysql connection: %w", err)
+	}
+	m.db = db
+	return m.Ping(ctx)
+}
+
+func (m *MySQLAdapter) Close(ctx context.Context) error {
+	if m.db != nil {
+		return m.db.Close()
+	}
+	return nil
+}
+
+func (m *MySQLAdapter) Ping(ctx context.Context) error {
+	if m.db == nil {
+		return fmt.Errorf("connection not open")
+	}
+	return m.db.PingContext(ctx)
+}
+
+func (m *MySQLAdapter) GetTables(ctx context.Context) ([]string, error) {
+	query := `
+		SELECT table_name 
+		FROM information_schema.tables 
+		WHERE table_schema = DATABASE() 
+		AND table_type = 'BASE TABLE';`
+
+	rows, err := m.db.QueryContext(ctx, query)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list tables: %w", err)
+	}
+	defer rows.Close()
+
+	var tables []string
+	for rows.Next() {
+		var table string
+		if err := rows.Scan(&table); err != nil {
+			return nil, err
+		}
+		tables = append(tables, table)
+	}
+	return tables, nil
+}
+
+func (m *MySQLAdapter) GetColumns(ctx context.Context, tableName string) ([]Column, error) {
+	query := `
+		SELECT column_name, data_type, is_nullable 
+		FROM information_schema.columns 
+		WHERE table_schema = DATABASE() 
+		AND table_name = ? 
+		ORDER BY ordinal_position;`
+
+	rows, err := m.db.QueryContext(ctx, query, tableName)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get columns for table %s: %w", tableName, err)
+	}
+	defer rows.Close()
+
+	var columns []Column
+	for rows.Next() {
+		var c Column
+		if err := rows.Scan(&c.Name, &c.DataType, &c.IsNullable); err != nil {
+			return nil, err
+		}
+		columns = append(columns, c)
+	}
+	return columns, nil
+}
+
+func (m *MySQLAdapter) GetForeignKeys(ctx context.Context, tableName string) ([]ForeignKey, error) {
+	query := `
+		SELECT 
+			column_name, 
+			referenced_table_name, 
+			referenced_column_name 
+		FROM 
+			information_schema.key_column_usage 
+		WHERE 
+			table_schema = DATABASE() 
+			AND table_name = ? 
+			AND referenced_table_name IS NOT NULL;`
+
+	rows, err := m.db.QueryContext(ctx, query, tableName)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get foreign keys for table %s: %w", tableName, err)
+	}
+	defer rows.Close()
+
+	var fks []ForeignKey
+	for rows.Next() {
+		var fk ForeignKey
+		if err := rows.Scan(&fk.ColumnName, &fk.RefTableName, &fk.RefColumnName); err != nil {
+			return nil, err
+		}
+		fks = append(fks, fk)
+	}
+	return fks, nil
+}
