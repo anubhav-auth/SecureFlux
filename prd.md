@@ -1234,8 +1234,6 @@ Deferred to v1.1+:
 
 ### 11.7 Launch Checklist
 
-text
-
 ```
 Pre-Launch:
 [ ] All P0/P1 functional requirements implemented
@@ -1258,6 +1256,129 @@ Post-Launch:
 [ ] Monitor GitHub issues for bug reports
 [ ] Respond to first-week issues within 24 hours
 ```
+
+
+## 12. Additional Technical & Strategic Details
+
+### 12.1 Competitive Landscape
+
+A concise evaluation of existing tools clarifies SecureFlux’s differentiation and justifies its existence.
+
+#### pg_dump / mysqldump
+- **Strengths:** Stable, native utilities; widely supported.
+- **Limitations:** Disk-based dumps, no FK ordering, no transformations, no DLQ, no heterogeneous migration.
+- **SecureFlux Advantage:** In-memory streaming, automatic dependency ordering, failure isolation, declarative transformations.
+
+#### pgloader
+- **Strengths:** Mature PG→MySQL migration; high throughput.
+- **Limitations:** Installation complexity, limited observability, not single-binary, hard to integrate into CI pipelines.
+- **SecureFlux Advantage:** Single static binary, stronger DLQ/reporting, predictable pipeline semantics.
+
+#### AWS SCT (Schema Conversion Tool)
+- **Strengths:** Enterprise-grade cross-engine migration; schema conversion support.
+- **Limitations:** Heavy GUI workflow, AWS ecosystem dependency, slow for iterative workflows.
+- **SecureFlux Advantage:** Lightweight CLI tool, no dependencies, developer-first operational design.
+
+#### Airbyte / Fivetran
+- **Strengths:** Managed ELT systems with wide connector support.
+- **Limitations:** Overkill for one-time migrations; expensive; not FK-preserving; not deterministic.
+- **SecureFlux Advantage:** Batch, deterministic, FK-consistent migrations with full transparency.
+
+---
+
+### 12.2 Go Runtime Characteristics
+
+#### Goroutines vs Worker Pools
+- Goroutines provide low-cost concurrency for validation and transformation tasks.
+- A worker pool limits parallelism for predictability and memory stability.
+
+#### Channel Backpressure Mechanics
+- Buffered channels naturally slow upstream stages when Loader becomes a bottleneck.
+- Prevents unbounded memory use and avoids overloading the destination DB.
+
+#### Memory Pooling Strategies
+- `sync.Pool` used for batch recycling reduces garbage collection pressure.
+- Ensures stable memory even at multi-million row scale.
+
+#### Cursor Lifecycle Management
+- PostgreSQL server-side cursors used for constant-memory streaming.
+- Lifecycle strictly controlled: `DECLARE CURSOR`, `FETCH`, `CLOSE` per table.
+- Avoids materializing full tables in memory.
+
+---
+
+### 12.3 Failure Semantics & Guarantees
+
+#### Batch Delivery Semantics
+- **At-most-once** (default): failed batches not retried; prevents duplicates.
+- **At-least-once** possible with retries in future versions but excluded from v1.
+
+#### Deterministic Table Ordering
+- Topological sort produces a single deterministic sequence.
+- User include/exclude filters applied *before* dependency resolution.
+- Overrides never break FK correctness without explicit user acknowledgment.
+
+#### Isolation Guarantees Under Transformations
+- Transformations applied inside a batch before insert.
+- Batch insert is atomic:
+  - Success → all rows stored  
+  - Failure → no partial rows written  
+- Ensures consistent end-to-end data state.
+
+---
+
+### 12.4 Dataset Scale Assumptions
+
+#### Small (<1M rows)
+- Common dev/test refresh case.
+- Fast migrations, minimal tuning required.
+
+#### Medium (1–20M rows)
+- Primary expected usage tier for v1.
+- Requires configured batch size and worker counts.
+
+#### Large (20–100M rows)
+- Feasible with careful tuning.
+- Destination DB write throughput becomes primary constraint.
+- May benefit from table-level parallelism in future versions.
+
+---
+
+### 12.5 Observability Strategy
+
+#### Log Schema
+Structured JSON logs ensure deterministic machine parsing:
+
+
+#### Correlation IDs
+
+-   One correlation ID generated per migration run.
+
+-   Propagated across all log entries, reports, DLQ events.
+
+-   Enables full cross-stage traceability.
+
+#### Batch IDs
+
+-   Deterministic sequence (`batch-000001`, `batch-000002`, ...).
+
+-   Assigned by Fetcher and preserved through all pipeline stages.
+
+-   Links DLQ entries, errors, and performance metrics back to an exact batch.
+
+```json
+{
+  "timestamp": "...",
+  "level": "info",
+  "component": "loader",
+  "table": "orders",
+  "batch_id": "batch-000123",
+  "message": "insert completed",
+  "context": {
+    "rows": 5000,
+    "duration_ms": 42
+  }
+}
 
 * * * * *
 
