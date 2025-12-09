@@ -149,7 +149,7 @@ Database migration between heterogeneous systems presents four specific challeng
 **Workflow:**
 1. DBA reviews previous run's summary report showing completed tables
 2. DBA creates config excluding already-migrated tables
-3. DBA runs SecureFlux with updated config
+3. DBA runs Synq with updated config
 4. Migration completes remaining 40%
 5. DBA verifies full dataset present in destination
 
@@ -396,11 +396,11 @@ Database migration between heterogeneous systems presents four specific challeng
 
 ### 6.1 Component Architecture Diagram
 
-# SecureFlux Binary Architecture
+# Synq Binary Architecture
 
 ```text
 ┌─────────────────────────────────────────────────────────────────────────────┐
-│ SecureFlux Binary                                                           │
+│ Synq Binary                                                           │
 ├─────────────────────────────────────────────────────────────────────────────┤
 │                                                                             │
 │  ┌─────────────┐                                                            │
@@ -653,9 +653,9 @@ type_overrides:
 
 | Variable                   | Purpose                       | Overrides   |
 |---------------------------|-------------------------------|-------------|
-| `SECUREFLUX_SOURCE_DSN`   | Source connection string       | `--source`  |
-| `SECUREFLUX_DEST_DSN`     | Destination connection string  | `--dest`    |
-| `SECUREFLUX_LOG_LEVEL`    | Logging verbosity              | `--log-level` |
+| `SYNQ_SOURCE_DSN`   | Source connection string       | `--source`  |
+| `SYNQ_DEST_DSN`     | Destination connection string  | `--dest`    |
+| `SYNQ_LOG_LEVEL`    | Logging verbosity              | `--log-level` |
 
 ---
 
@@ -894,9 +894,9 @@ The Minimum Viable Product demonstrates end-to-end data migration from PostgreSQ
 text
 
 ```
-secureflux/
+synq/
 ├── cmd/
-│   └── secureflux/
+│   └── synq/
 │       └── main.go              # CLI entry point
 ├── internal/
 │   ├── adapter/
@@ -1040,7 +1040,7 @@ Deliverables:
 
 Verification:
 
--   `secureflux migrate --help` shows all options
+-   `synq migrate --help` shows all options
 -   Config file overrides work
 -   Invalid config produces actionable error
 
@@ -1262,27 +1262,27 @@ Post-Launch:
 
 ### 12.1 Competitive Landscape
 
-A concise evaluation of existing tools clarifies SecureFlux’s differentiation and justifies its existence.
+A concise evaluation of existing tools clarifies Synq’s differentiation and justifies its existence.
 
 #### pg_dump / mysqldump
 - **Strengths:** Stable, native utilities; widely supported.
 - **Limitations:** Disk-based dumps, no FK ordering, no transformations, no DLQ, no heterogeneous migration.
-- **SecureFlux Advantage:** In-memory streaming, automatic dependency ordering, failure isolation, declarative transformations.
+- **Synq Advantage:** In-memory streaming, automatic dependency ordering, failure isolation, declarative transformations.
 
 #### pgloader
 - **Strengths:** Mature PG→MySQL migration; high throughput.
 - **Limitations:** Installation complexity, limited observability, not single-binary, hard to integrate into CI pipelines.
-- **SecureFlux Advantage:** Single static binary, stronger DLQ/reporting, predictable pipeline semantics.
+- **Synq Advantage:** Single static binary, stronger DLQ/reporting, predictable pipeline semantics.
 
 #### AWS SCT (Schema Conversion Tool)
 - **Strengths:** Enterprise-grade cross-engine migration; schema conversion support.
 - **Limitations:** Heavy GUI workflow, AWS ecosystem dependency, slow for iterative workflows.
-- **SecureFlux Advantage:** Lightweight CLI tool, no dependencies, developer-first operational design.
+- **Synq Advantage:** Lightweight CLI tool, no dependencies, developer-first operational design.
 
 #### Airbyte / Fivetran
 - **Strengths:** Managed ELT systems with wide connector support.
 - **Limitations:** Overkill for one-time migrations; expensive; not FK-preserving; not deterministic.
-- **SecureFlux Advantage:** Batch, deterministic, FK-consistent migrations with full transparency.
+- **Synq Advantage:** Batch, deterministic, FK-consistent migrations with full transparency.
 
 ---
 
