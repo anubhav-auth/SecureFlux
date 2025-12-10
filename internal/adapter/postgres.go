@@ -3,7 +3,8 @@ package adapter
 import (
 	"context"
 	"fmt"
-
+	"strings"
+    "github.com/anubhav-auth/synq/internal/types"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -179,4 +180,67 @@ func (it *PostgresIterator) Close() {
 
 func (it *PostgresIterator) Err() error {
 	return it.rows.Err()
+}
+
+func (p *PostgresAdapter) InsertBatch(ctx context.Context, batch *types.Batch) error {
+	if len(batch.Rows) == 0 {
+		return nil
+	}
+
+	// 1. Start Transaction
+	tx, err := p.conn.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to begin transaction: %w", err)
+	}
+	// Rollback if not committed
+	defer tx.Rollback(ctx)
+
+	// 2. Extract Columns from first row
+	firstRow := batch.Rows[0]
+	cols := make([]string, 0, len(firstRow))
+	for k := range firstRow {
+		cols = append(cols, k)
+	}
+
+	// 3. Build Query: INSERT INTO table (col1, col2) VALUES ($1, $2), ($3, $4)...
+	var queryBuilder strings.Builder
+	queryBuilder.WriteString(fmt.Sprintf("INSERT INTO %s (", batch.TableName))
+	
+    // Write columns
+	for i, col := range cols {
+		if i > 0 {
+			queryBuilder.WriteString(", ")
+		}
+		queryBuilder.WriteString(fmt.Sprintf("\"%s\"", col)) // Quote columns for safety
+	}
+	queryBuilder.WriteString(") VALUES ")
+
+	// Flatten values and build placeholders
+	args := make([]interface{}, 0, len(batch.Rows)*len(cols))
+	paramCount := 1
+	
+	for rIdx, row := range batch.Rows {
+		if rIdx > 0 {
+			queryBuilder.WriteString(", ")
+		}
+		queryBuilder.WriteString("(")
+		for cIdx, col := range cols {
+			if cIdx > 0 {
+				queryBuilder.WriteString(", ")
+			}
+			queryBuilder.WriteString(fmt.Sprintf("$%d", paramCount))
+			args = append(args, row[col])
+			paramCount++
+		}
+		queryBuilder.WriteString(")")
+	}
+
+	// 4. Execute
+	_, err = tx.Exec(ctx, queryBuilder.String(), args...)
+	if err != nil {
+		return fmt.Errorf("batch insert failed: %w", err)
+	}
+
+	// 5. Commit
+	return tx.Commit(ctx)
 }
