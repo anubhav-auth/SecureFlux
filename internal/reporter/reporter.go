@@ -10,8 +10,8 @@ import (
 // TableStat captures statistics for a single table migration.
 type TableStat struct {
 	Name            string  `json:"name"`
-	RowsRead        int64   `json:"rows_read"`    // For MVP, we assume Read ~= Written + Failed
-	RowsWritten     int64   `json:"rows_written"` // Successfully written
+	RowsRead        int64   `json:"rows_read"`
+	RowsWritten     int64   `json:"rows_written"`
 	RowsFailed      int64   `json:"rows_failed"`
 	DurationSeconds float64 `json:"duration_seconds"`
 }
