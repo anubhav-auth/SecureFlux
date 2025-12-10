@@ -4,8 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-
 	_ "github.com/go-sql-driver/mysql"
+    "strings"
+    "github.com/anubhav-auth/synq/internal/types"
 )
 
 type MySQLAdapter struct {
@@ -152,4 +153,57 @@ func (it *MySQLIterator) Close() {
 
 func (it *MySQLIterator) Err() error {
 	return it.rows.Err()
+}
+
+func (m *MySQLAdapter) InsertBatch(ctx context.Context, batch *types.Batch) error {
+	if len(batch.Rows) == 0 {
+		return nil
+	}
+
+	tx, err := m.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("failed to begin transaction: %w", err)
+	}
+	defer tx.Rollback()
+
+	firstRow := batch.Rows[0]
+	cols := make([]string, 0, len(firstRow))
+	for k := range firstRow {
+		cols = append(cols, k)
+	}
+
+	var queryBuilder strings.Builder
+	queryBuilder.WriteString(fmt.Sprintf("INSERT INTO %s (", batch.TableName))
+	
+	for i, col := range cols {
+		if i > 0 {
+			queryBuilder.WriteString(", ")
+		}
+		queryBuilder.WriteString(fmt.Sprintf("`%s`", col)) // Backticks for MySQL
+	}
+	queryBuilder.WriteString(") VALUES ")
+
+	args := make([]interface{}, 0, len(batch.Rows)*len(cols))
+	
+	for rIdx, row := range batch.Rows {
+		if rIdx > 0 {
+			queryBuilder.WriteString(", ")
+		}
+		queryBuilder.WriteString("(")
+		for cIdx, col := range cols {
+			if cIdx > 0 {
+				queryBuilder.WriteString(", ")
+			}
+			queryBuilder.WriteString("?") // MySQL placeholder
+			args = append(args, row[col])
+		}
+		queryBuilder.WriteString(")")
+	}
+
+	_, err = tx.ExecContext(ctx, queryBuilder.String(), args...)
+	if err != nil {
+		return fmt.Errorf("batch insert failed: %w", err)
+	}
+
+	return tx.Commit()
 }
