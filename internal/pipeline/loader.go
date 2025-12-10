@@ -28,6 +28,11 @@ func NewLoader(adapter adapter.DBAdapter, batchPool *types.BatchPool, dlq *dlq.D
 	}
 }
 
+// GetStats returns the current total processed rows and failed rows.
+func (l *Loader) GetStats() (int64, int64) {
+	return l.totalRows.Load(), l.failedRows.Load()
+}
+
 func (l *Loader) Start(ctx context.Context, input <-chan *types.Batch) <-chan error {
 	errCh := make(chan error, 1)
 
@@ -42,11 +47,10 @@ func (l *Loader) Start(ctx context.Context, input <-chan *types.Batch) <-chan er
 			}
 
 			if len(batch.Rows) > 0 {
-				// Requirement: FR-T03, FR-T04 [cite: 109]
+				// Requirement: FR-T03, FR-T04 [cite: 111]
 				err := l.adapter.InsertBatch(ctx, batch)
 				if err != nil {
-					// Batch failed! Trigger Row-Level Isolation (NFR-R01) [cite: 140]
-					// We fallback to inserting rows one-by-one to find the bad apple.
+					// Batch failed! Trigger Row-Level Isolation (NFR-R01) [cite: 142]
 					if fallbackErr := l.processFallback(ctx, batch); fallbackErr != nil {
 						errCh <- fallbackErr
 						return
@@ -57,7 +61,7 @@ func (l *Loader) Start(ctx context.Context, input <-chan *types.Batch) <-chan er
 				}
 			}
 
-			// Check Error Threshold (FR-Q04) [cite: 116]
+			// Check Error Threshold (FR-Q04) [cite: 118]
 			if l.checkThreshold() {
 				errCh <- fmt.Errorf("error threshold exceeded: %d failed / %d total", l.failedRows.Load(), l.totalRows.Load())
 				return
@@ -85,7 +89,7 @@ func (l *Loader) processFallback(ctx context.Context, batch *types.Batch) error 
 		// Try insert single row
 		if err := l.adapter.InsertBatch(ctx, singleBatch); err != nil {
 			l.failedRows.Add(1)
-			// Write to DLQ (FR-Q01) [cite: 116]
+			// Write to DLQ (FR-Q01) [cite: 118]
 			if dlqErr := l.dlq.Write(batch.TableName, row, err); dlqErr != nil {
 				fmt.Printf("Warning: Failed to write to DLQ: %v\n", dlqErr)
 			}
