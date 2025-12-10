@@ -1,0 +1,5 @@
+source: "postgres://user:password@localhost:5432/source_db?sslmode=disable"
+dest: "user:password@tcp(localhost:3306)/dest_db"
+batch_size: 500
+error_threshold: 0.1
+dlq_path: "config_test_failures.jsonl"
