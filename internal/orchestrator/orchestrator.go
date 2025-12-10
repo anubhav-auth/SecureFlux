@@ -3,32 +3,44 @@ package orchestrator
 import (
 	"context"
 	"fmt"
-	"log"
 	"time"
 
 	"github.com/anubhav-auth/synq/internal/adapter"
 	"github.com/anubhav-auth/synq/internal/config"
 	"github.com/anubhav-auth/synq/internal/dlq"
 	"github.com/anubhav-auth/synq/internal/pipeline"
+	"github.com/anubhav-auth/synq/internal/reporter"
 	"github.com/anubhav-auth/synq/internal/resolver"
 	"github.com/anubhav-auth/synq/internal/types"
+	"github.com/rs/zerolog/log"
 )
 
 // Run executes the full migration workflow based on the provided config.
 func Run(ctx context.Context, cfg *config.Config) error {
-	log.Printf("Starting Synq Migration...")
-	log.Printf("Source: %s", maskDSN(cfg.SourceDSN))
-	log.Printf("Destination: %s", maskDSN(cfg.DestDSN))
+	log.Info().Str("source", maskDSN(cfg.SourceDSN)).Str("dest", maskDSN(cfg.DestDSN)).Msg("Starting Synq Migration")
+
+	// Initialize Reporter
+	rep := reporter.NewReporter(maskDSN(cfg.SourceDSN), maskDSN(cfg.DestDSN), cfg.DLQPath)
+	exitCode := 0
+	defer func() {
+		if err := rep.Finalize(cfg.OutputPath, exitCode); err != nil {
+			log.Error().Err(err).Msg("Failed to write summary report")
+		} else {
+			log.Info().Str("path", cfg.OutputPath).Msg("Summary report generated")
+		}
+	}()
 
 	// 1. Initialize Adapters
 	src := adapter.NewPostgresAdapter()
 	if err := src.Open(ctx, cfg.SourceDSN); err != nil {
+		exitCode = 2
 		return fmt.Errorf("failed to open source: %w", err)
 	}
 	defer src.Close(ctx)
 
 	dest := adapter.NewMySQLAdapter()
 	if err := dest.Open(ctx, cfg.DestDSN); err != nil {
+		exitCode = 2
 		return fmt.Errorf("failed to open destination: %w", err)
 	}
 	defer dest.Close(ctx)
@@ -41,9 +53,10 @@ func Run(ctx context.Context, cfg *config.Config) error {
 	defer dlqWriter.Close()
 
 	// 3. Introspection & Dependency Building
-	log.Println("Introspecting schema...")
+	log.Info().Msg("Introspecting schema...")
 	tables, err := src.GetTables(ctx)
 	if err != nil {
+		exitCode = 5
 		return fmt.Errorf("failed to get tables: %w", err)
 	}
 
@@ -63,41 +76,87 @@ func Run(ctx context.Context, cfg *config.Config) error {
 	// 4. Resolve Order
 	migrationOrder, err := resolver.ResolveOrder(dependencies)
 	if err != nil {
+		exitCode = 4
 		return fmt.Errorf("dependency resolution failed: %w", err)
 	}
-	log.Printf("Resolved migration order: %v", migrationOrder)
+	log.Info().Interface("order", migrationOrder).Msg("Resolved migration order")
 
 	// 5. Execute Pipeline
 	batchPool := types.NewBatchPool()
-	startTime := time.Now()
-
-	// Initialize Transformer with configuration mappings
+	
 	transformer := pipeline.NewTransformer(cfg.Mappings)
 
 	for _, table := range migrationOrder {
-		log.Printf("Migrating table: %s...", table)
+		log.Info().Str("table", table).Msg("Starting table migration")
 
 		fetcher := pipeline.NewFetcher(src, batchPool, cfg.BatchSize)
-		// Pass error threshold from config
 		loader := pipeline.NewLoader(dest, batchPool, dlqWriter, cfg.ErrorThreshold)
 
-		// Pipeline Wiring: Fetcher -> Transformer -> Loader
+		// Pipeline Wiring
 		dataChan := fetcher.Start(ctx, table)
 		transformChan := transformer.Start(ctx, dataChan)
 		errChan := loader.Start(ctx, transformChan)
 
-		if err := <-errChan; err != nil {
+		// Observability: Progress Monitor
+		done := make(chan struct{})
+		tableStart := time.Now()
+		
+		go func() {
+			if cfg.Quiet {
+				return
+			}
+			ticker := time.NewTicker(1 * time.Second)
+			defer ticker.Stop()
+			
+			for {
+				select {
+				case <-ticker.C:
+					processed, _ := loader.GetStats()
+					duration := time.Since(tableStart).Seconds()
+					rate := float64(processed) / duration
+					log.Info().
+						Str("table", table).
+						Int64("rows", processed).
+						Float64("rate", rate).
+						Str("elapsed", fmt.Sprintf("%.1fs", duration)).
+						Msg("progress")
+				case <-done:
+					return
+				}
+			}
+		}()
+
+		// Wait for completion
+		err := <-errChan
+		close(done) // Stop progress monitor
+
+		// Record Stats
+		processed, failed := loader.GetStats()
+		stat := reporter.TableStat{
+			Name:            table,
+			RowsRead:        processed + failed, // Approximation for MVP
+			RowsWritten:     processed,
+			RowsFailed:      failed,
+			DurationSeconds: time.Since(tableStart).Seconds(),
+		}
+		rep.AddTableStat(stat)
+
+		if err != nil {
+			exitCode = 3
 			return fmt.Errorf("migration failed for table %s: %w", table, err)
 		}
+		
+		log.Info().
+			Str("table", table).
+			Int64("written", processed).
+			Int64("failed", failed).
+			Msg("Table migration completed")
 	}
 
-	log.Printf("Full migration successful! Time elapsed: %v", time.Since(startTime))
+	log.Info().Msg("Full migration successful")
 	return nil
 }
 
-// Helper to hide passwords in logs (Security Requirement TR-22)
 func maskDSN(dsn string) string {
-	// Simple heuristic: if it looks like a standard DSN, mask it.
-	// In production, use a regex or parsed URL.
 	return "[REDACTED]"
 }
