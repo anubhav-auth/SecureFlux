@@ -71,6 +71,9 @@ func Run(ctx context.Context, cfg *config.Config) error {
 	batchPool := types.NewBatchPool()
 	startTime := time.Now()
 
+	[cite_start]// Initialize Transformer with configuration mappings [cite: 588]
+	transformer := pipeline.NewTransformer(cfg.Mappings)
+
 	for _, table := range migrationOrder {
 		log.Printf("Migrating table: %s...", table)
 
@@ -78,8 +81,10 @@ func Run(ctx context.Context, cfg *config.Config) error {
 		// Pass error threshold from config
 		loader := pipeline.NewLoader(dest, batchPool, dlqWriter, cfg.ErrorThreshold)
 
+		[cite_start]// Pipeline Wiring: Fetcher -> Transformer -> Loader [cite: 140, 151]
 		dataChan := fetcher.Start(ctx, table)
-		errChan := loader.Start(ctx, dataChan)
+		transformChan := transformer.Start(ctx, dataChan)
+		errChan := loader.Start(ctx, transformChan)
 
 		if err := <-errChan; err != nil {
 			return fmt.Errorf("migration failed for table %s: %w", table, err)
@@ -92,7 +97,7 @@ func Run(ctx context.Context, cfg *config.Config) error {
 
 // Helper to hide passwords in logs (Security Requirement TR-22)
 func maskDSN(dsn string) string {
-	// Simple heuristic: if it looks like a standard DSN, mask it. 
+	// Simple heuristic: if it looks like a standard DSN, mask it.
 	// In production, use a regex or parsed URL.
-	return "[REDACTED]" 
+	return "[REDACTED]"
 }
