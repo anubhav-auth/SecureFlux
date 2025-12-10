@@ -113,7 +113,10 @@ func Run(ctx context.Context, cfg *config.Config) error {
 				case <-ticker.C:
 					processed, _ := loader.GetStats()
 					duration := time.Since(tableStart).Seconds()
-					rate := float64(processed) / duration
+					var rate float64
+					if duration > 0 {
+						rate = float64(processed) / duration
+					}
 					log.Info().
 						Str("table", table).
 						Int64("rows", processed).
