@@ -4,20 +4,20 @@
 echo "Cleaning up local artifacts..."
 rm -f failures.jsonl migration_report.json
 
-# 2. Reset Postgres (Source)
-# We insert a "poison row" (duplicate email) to test Phase 4 Failure Isolation.
+# 2. Reset Postgres (Source) - THE NUCLEAR OPTION
 echo "Resetting Source Database (Postgres)..."
 docker exec -i synq-postgres psql -U user -d source_db <<EOF
--- Clean DBs: Drop child tables first to avoid FK conflicts
-DROP TABLE IF EXISTS order_items;
-DROP TABLE IF EXISTS orders;
-DROP TABLE IF EXISTS products;
-DROP TABLE IF EXISTS customers;
+DROP SCHEMA public CASCADE;
+CREATE SCHEMA public;
+-- "user" is a reserved keyword, must be quoted
+GRANT ALL ON SCHEMA public TO "user";
+GRANT ALL ON SCHEMA public TO public;
 
+-- Create Schema
 CREATE TABLE customers (
     id SERIAL PRIMARY KEY,
     name VARCHAR(255),
-    email VARCHAR(255) -- No UNIQUE constraint here, allows duplicate
+    email VARCHAR(255)
 );
 
 CREATE TABLE orders (
@@ -39,25 +39,21 @@ INSERT INTO orders (customer_id, total) VALUES
 (1, 200.00),
 (2, 50.00),
 (3, 300.00),
-(4, 999.99); -- Order for the poison customer (will also fail in dest)
+(4, 999.99); 
 EOF
 
 # 3. Reset MySQL (Destination)
-# We add a UNIQUE constraint to 'email' to force the conflict.
 echo "Resetting Destination Database (MySQL)..."
-docker exec -i synq-mysql mysql -u user -ppassword dest_db <<EOF
-SET FOREIGN_KEY_CHECKS=0;
-DROP TABLE IF EXISTS order_items;
-DROP TABLE IF EXISTS orders;
-DROP TABLE IF EXISTS products;
-DROP TABLE IF EXISTS customers;
-SET FOREIGN_KEY_CHECKS=1;
+docker exec -i synq-mysql mysql -u user -ppassword <<EOF
+DROP DATABASE IF EXISTS dest_db;
+CREATE DATABASE dest_db;
+USE dest_db;
 
 CREATE TABLE customers (
     id INT PRIMARY KEY,
     name VARCHAR(255),
     email VARCHAR(255),
-    UNIQUE(email) -- Constraint to trigger failure for 'Poison Ivy'
+    UNIQUE(email)
 );
 
 CREATE TABLE orders (
