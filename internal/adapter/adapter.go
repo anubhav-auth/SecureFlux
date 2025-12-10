@@ -2,6 +2,7 @@ package adapter
 
 import (
 	"context"
+	"github.com/anubhav-auth/synq/internal/types"
 )
 
 // Column represents metadata for a single database column
