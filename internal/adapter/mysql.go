@@ -117,3 +117,39 @@ func (m *MySQLAdapter) GetForeignKeys(ctx context.Context, tableName string) ([]
 	}
 	return fks, nil
 }
+
+func (m *MySQLAdapter) OpenCursor(ctx context.Context, tableName string) (RowIterator, error) {
+	// For MySQL, a standard Query streams if the rows are read one by one.
+	query := fmt.Sprintf("SELECT * FROM %s", tableName)
+	rows, err := m.db.QueryContext(ctx, query)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query table %s: %w", tableName, err)
+	}
+
+	return &MySQLIterator{rows: rows}, nil
+}
+
+// MySQLIterator wraps sql.Rows to satisfy RowIterator
+type MySQLIterator struct {
+	rows *sql.Rows
+}
+
+func (it *MySQLIterator) Next() bool {
+	return it.rows.Next()
+}
+
+func (it *MySQLIterator) Scan(dest ...interface{}) error {
+	return it.rows.Scan(dest...)
+}
+
+func (it *MySQLIterator) Columns() ([]string, error) {
+	return it.rows.Columns()
+}
+
+func (it *MySQLIterator) Close() {
+	it.rows.Close()
+}
+
+func (it *MySQLIterator) Err() error {
+	return it.rows.Err()
+}
