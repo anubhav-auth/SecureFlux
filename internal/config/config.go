@@ -6,13 +6,27 @@ import (
 	"github.com/spf13/viper"
 )
 
+// Transformation defines a single rule for a column
+type Transformation struct {
+	Column string                 `mapstructure:"column"`
+	Action string                 `mapstructure:"action"` // lowercase, uppercase, drop, default
+	Params map[string]interface{} `mapstructure:"params"` // e.g., { "value": "default_val" }
+}
+
+// TableMapping defines rules for a specific table
+type TableMapping struct {
+	Table           string           `mapstructure:"table"`
+	Transformations []Transformation `mapstructure:"transformations"`
+}
+
 type Config struct {
-	SourceDSN      string  `mapstructure:"source"`
-	DestDSN        string  `mapstructure:"dest"`
-	BatchSize      int     `mapstructure:"batch_size"`
-	Workers        int     `mapstructure:"workers"`
-	ErrorThreshold float64 `mapstructure:"error_threshold"`
-	DLQPath        string  `mapstructure:"dlq_path"`
+	SourceDSN      string         `mapstructure:"source"`
+	DestDSN        string         `mapstructure:"dest"`
+	BatchSize      int            `mapstructure:"batch_size"`
+	Workers        int            `mapstructure:"workers"`
+	ErrorThreshold float64        `mapstructure:"error_threshold"`
+	DLQPath        string         `mapstructure:"dlq_path"`
+	Mappings       []TableMapping `mapstructure:"mappings"` // New field
 }
 
 func LoadConfig(cfgFile string) (*Config, error) {
