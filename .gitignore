@@ -1,8 +1,6 @@
 # Binaries
 # Ignore the bin directory where we output the compiled binary 
 bin/
-# Ignore the specific binary name just in case
-synq
 
 # OS Specific
 # Mac
