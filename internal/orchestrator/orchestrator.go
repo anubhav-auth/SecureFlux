@@ -71,7 +71,7 @@ func Run(ctx context.Context, cfg *config.Config) error {
 	batchPool := types.NewBatchPool()
 	startTime := time.Now()
 
-	[cite_start]// Initialize Transformer with configuration mappings [cite: 588]
+	// Initialize Transformer with configuration mappings
 	transformer := pipeline.NewTransformer(cfg.Mappings)
 
 	for _, table := range migrationOrder {
@@ -81,7 +81,7 @@ func Run(ctx context.Context, cfg *config.Config) error {
 		// Pass error threshold from config
 		loader := pipeline.NewLoader(dest, batchPool, dlqWriter, cfg.ErrorThreshold)
 
-		[cite_start]// Pipeline Wiring: Fetcher -> Transformer -> Loader [cite: 140, 151]
+		// Pipeline Wiring: Fetcher -> Transformer -> Loader
 		dataChan := fetcher.Start(ctx, table)
 		transformChan := transformer.Start(ctx, dataChan)
 		errChan := loader.Start(ctx, transformChan)
