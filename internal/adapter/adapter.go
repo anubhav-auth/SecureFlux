@@ -41,4 +41,7 @@ type DBAdapter interface {
 	// Data Streaming [cite: 215]
 	// OpenCursor returns an iterator to stream rows efficiently
 	OpenCursor(ctx context.Context, tableName string) (RowIterator, error)
+	// Data Loading
+	// InsertBatch inserts a batch of rows in a single transaction
+	InsertBatch(ctx context.Context, batch *types.Batch) error
 }
