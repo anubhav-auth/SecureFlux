@@ -9,7 +9,6 @@ echo "Resetting Source Database (Postgres)..."
 docker exec -i synq-postgres psql -U user -d source_db <<EOF
 DROP SCHEMA public CASCADE;
 CREATE SCHEMA public;
--- "user" is a reserved keyword, must be quoted
 GRANT ALL ON SCHEMA public TO "user";
 GRANT ALL ON SCHEMA public TO public;
 
@@ -27,19 +26,22 @@ CREATE TABLE orders (
     created_at TIMESTAMP DEFAULT NOW()
 );
 
--- Seed Data
-INSERT INTO customers (name, email) VALUES 
-('Alice', 'alice@example.com'),
-('Bob', 'bob@example.com'),
-('Charlie', 'charlie@example.com'),
-('Poison Ivy', 'alice@example.com'); -- Duplicate email (Poison Row)
+-- Seed Data: 210 Rows Total
+-- 1. Insert 200 Valid Users (user1...user200)
+INSERT INTO customers (name, email)
+SELECT 'User ' || i, 'user' || i || '@example.com'
+FROM generate_series(1, 200) AS i;
 
-INSERT INTO orders (customer_id, total) VALUES 
-(1, 100.50),
-(1, 200.00),
-(2, 50.00),
-(3, 300.00),
-(4, 999.99); 
+-- 2. Insert 10 "Poison" Users (Duplicates of user1...user10)
+-- These will FAIL in MySQL due to UNIQUE(email)
+INSERT INTO customers (name, email)
+SELECT 'Poison ' || i, 'user' || i || '@example.com'
+FROM generate_series(1, 10) AS i;
+
+-- 3. Insert Orders (Just some valid data)
+INSERT INTO orders (customer_id, total)
+SELECT i, 100.00
+FROM generate_series(1, 50) AS i;
 EOF
 
 # 3. Reset MySQL (Destination)
@@ -53,7 +55,7 @@ CREATE TABLE customers (
     id INT PRIMARY KEY,
     name VARCHAR(255),
     email VARCHAR(255),
-    UNIQUE(email)
+    UNIQUE(email) -- The Constraint that triggers the failure
 );
 
 CREATE TABLE orders (
