@@ -124,3 +124,59 @@ func (p *PostgresAdapter) GetForeignKeys(ctx context.Context, tableName string) 
 	}
 	return fks, nil
 }
+
+// OpenCursor implements streaming using a transaction and pgx's native streaming support.
+// This satisfies FR-T01 (Server-side cursors).
+func (p *PostgresAdapter) OpenCursor(ctx context.Context, tableName string) (RowIterator, error) {
+	// 1. Start a transaction for the cursor
+	tx, err := p.conn.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("failed to begin transaction: %w", err)
+	}
+
+	// 2. Query using the transaction. 
+	// pgx automatically uses a portal (server-side cursor) for Query results,
+	// streaming rows instead of loading them all into memory.
+	query := fmt.Sprintf("SELECT * FROM %s", tableName)
+	rows, err := tx.Query(ctx, query)
+	if err != nil {
+		tx.Rollback(ctx)
+		return nil, fmt.Errorf("failed to execute query: %w", err)
+	}
+
+	return &PostgresIterator{rows: rows, tx: tx}, nil
+}
+
+// PostgresIterator wraps pgx.Rows to satisfy RowIterator and handle Tx cleanup.
+type PostgresIterator struct {
+	rows pgx.Rows
+	tx   pgx.Tx
+}
+
+func (it *PostgresIterator) Next() bool {
+	return it.rows.Next()
+}
+
+func (it *PostgresIterator) Scan(dest ...interface{}) error {
+	return it.rows.Scan(dest...)
+}
+
+func (it *PostgresIterator) Columns() ([]string, error) {
+	// pgx returns FieldDescription, we must convert to strings
+	fds := it.rows.FieldDescriptions()
+	names := make([]string, len(fds))
+	for i, fd := range fds {
+		names[i] = string(fd.Name)
+	}
+	return names, nil
+}
+
+func (it *PostgresIterator) Close() {
+	it.rows.Close()
+	// Commit the transaction (read-only) to release resources
+	it.tx.Commit(context.Background())
+}
+
+func (it *PostgresIterator) Err() error {
+	return it.rows.Err()
+}
