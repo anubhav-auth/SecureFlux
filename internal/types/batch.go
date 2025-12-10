@@ -4,13 +4,12 @@ import (
 	"sync"
 )
 
-// Row represents a single database row as a map of column names to values.
 type Row map[string]interface{}
 
-// Batch represents a chunk of rows for a specific table.
 type Batch struct {
 	TableName string
 	Rows      []Row
+	Error     error 
 }
 
 // BatchPool manages reusable Batch objects to reduce GC pressure.
