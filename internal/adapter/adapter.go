@@ -18,13 +18,27 @@ type ForeignKey struct {
 	RefColumnName string
 }
 
+// RowIterator abstracts sql.Rows and pgx.Rows for streaming
+type RowIterator interface {
+	Next() bool
+	Scan(dest ...interface{}) error
+	Columns() ([]string, error)
+	Close()
+	Err() error
+}
+
 type DBAdapter interface {
 	// Connection Management
 	Open(ctx context.Context, dsn string) error
 	Close(ctx context.Context) error
 	Ping(ctx context.Context) error
 
+	// Schema Introspection
 	GetTables(ctx context.Context) ([]string, error)
 	GetColumns(ctx context.Context, tableName string) ([]Column, error)
 	GetForeignKeys(ctx context.Context, tableName string) ([]ForeignKey, error)
+
+	// Data Streaming [cite: 215]
+	// OpenCursor returns an iterator to stream rows efficiently
+	OpenCursor(ctx context.Context, tableName string) (RowIterator, error)
 }
