@@ -13,25 +13,29 @@ import (
 )
 
 var (
-	cfgFile   string
+	cfgFile string
 )
 
 var migrateCmd = &cobra.Command{
 	Use:   "migrate",
 	Short: "Run the database migration",
 	Run: func(cmd *cobra.Command, args []string) {
-		// 1. Setup Logging (Phase 7)
+		// 1. Bind Flags to Config FIRST (Fixes the bug)
+		bindFlags(cmd)
+
+		// 2. Setup Logging
+		// If quiet is true, override log level to ERROR to suppress INFO logs
 		logLevel := viper.GetString("log_level")
+		if viper.GetBool("quiet") {
+			logLevel = "error"
+		}
 		setupLogger(logLevel)
 
-		// 2. Load Config
+		// 3. Load Config
 		cfg, err := config.LoadConfig(cfgFile)
 		if err != nil {
 			log.Fatal().Err(err).Msg("Failed to load configuration")
 		}
-
-		// 3. Bind Flags to Config
-		bindFlags(cmd)
 
 		// 4. Validation
 		if cfg.SourceDSN == "" {
@@ -52,16 +56,9 @@ func setupLogger(level string) {
 	// Configure global zerolog
 	zerolog.TimeFieldFormat = zerolog.TimeFormatUnix
 	
-	// Default to console writer for human-readability in CLI, 
-	// unless user specifically wants pure JSON (could be a flag, but for now we follow nice CLI output)
-	// However, PRD says "JSON format to stderr". To strictly follow PRD:
-	// log.Logger = log.Output(os.Stderr)
-	// But usually for CLIs, ConsoleWriter is preferred during dev. 
-	// Let's stick to the standard behavior:
-	// If the user didn't ask for "json" output specifically (implied by NFR-O01), 
-	// we might want ConsoleWriter. 
-	// For strictly complying with "Structured logging JSON format to stderr" (NFR-O01), we use the default writer.
-	
+	// Default to console writer for CLI usage
+	log.Logger = log.Output(zerolog.ConsoleWriter{Out: os.Stderr})
+
 	// Set Level
 	switch level {
 	case "debug":
