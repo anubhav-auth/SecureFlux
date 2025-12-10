@@ -3,7 +3,6 @@ package resolver
 import (
 	"fmt"
 	"sort"
-	"strings"
 )
 
 // TableNode represents a table in the dependency graph
