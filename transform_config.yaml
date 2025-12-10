@@ -1,0 +1,10 @@
+source: "postgres://user:password@localhost:5432/source_db?sslmode=disable"
+dest: "user:password@tcp(localhost:3306)/dest_db"
+batch_size: 500
+mappings:
+  - table: "customers"
+    transformations:
+      - column: "email"
+        action: "uppercase"  # Easy to spot in MySQL
+      - column: "name"
+        action: "drop"       # Name should be NULL in MySQL (since we drop it from source)
