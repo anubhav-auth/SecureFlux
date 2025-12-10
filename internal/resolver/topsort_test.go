@@ -2,7 +2,6 @@ package resolver
 
 import (
 	"reflect"
-	"sort"
 	"testing"
 )
 
