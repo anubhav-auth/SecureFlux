@@ -26,18 +26,23 @@ type Config struct {
 	Workers        int            `mapstructure:"workers"`
 	ErrorThreshold float64        `mapstructure:"error_threshold"`
 	DLQPath        string         `mapstructure:"dlq_path"`
-	Mappings       []TableMapping `mapstructure:"mappings"` // New field
+	Mappings       []TableMapping `mapstructure:"mappings"`
+	
+	// Phase 7 New Fields
+	OutputPath string `mapstructure:"output"`
+	Quiet      bool   `mapstructure:"quiet"`
+	LogLevel   string `mapstructure:"log_level"`
 }
 
 func LoadConfig(cfgFile string) (*Config, error) {
-	// FIX: Use the global Viper instance.
-	// This matches the instance used by viper.BindPFlag in the CLI layer.
-
 	// 1. Set Defaults
 	viper.SetDefault("batch_size", 5000)
 	viper.SetDefault("workers", 4)
 	viper.SetDefault("error_threshold", 0.0)
 	viper.SetDefault("dlq_path", "failures.jsonl")
+	viper.SetDefault("output", "migration_report.json")
+	viper.SetDefault("quiet", false)
+	viper.SetDefault("log_level", "info")
 
 	// 2. Load from Config File (if provided)
 	if cfgFile != "" {
