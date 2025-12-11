@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"time"
 
 	"github.com/anubhav-auth/synq/internal/adapter"
@@ -31,7 +32,6 @@ func Run(ctx context.Context, cfg *config.Config) error {
 	}()
 
 	// 1. Initialize Adapters
-	// FIX 2 APPLIED: Pass AllowInsecure flag to the Source Adapter
 	src := adapter.NewPostgresAdapter(cfg.AllowInsecure)
 	if err := src.Open(ctx, cfg.SourceDSN); err != nil {
 		exitCode = 2
@@ -39,7 +39,6 @@ func Run(ctx context.Context, cfg *config.Config) error {
 	}
 	defer src.Close(ctx)
 
-	// FIX 2 APPLIED: Pass AllowInsecure flag to the Destination Adapter (MySQL)
 	dest := adapter.NewMySQLAdapter(cfg.AllowInsecure)
 	if err := dest.Open(ctx, cfg.DestDSN); err != nil {
 		exitCode = 2
@@ -56,11 +55,21 @@ func Run(ctx context.Context, cfg *config.Config) error {
 
 	// 3. Introspection & Dependency Building
 	log.Info().Msg("Introspecting schema...")
-	tables, err := src.GetTables(ctx)
+	// FIX: Use 'allTables' to avoid variable shadowing later
+	allTables, err := src.GetTables(ctx)
 	if err != nil {
 		exitCode = 5
 		return fmt.Errorf("failed to get tables: %w", err)
 	}
+
+	// FIX: Apply Table Filters (FR-S06)
+	// 'tables' is a NEW variable here
+	tables := filterTables(allTables, cfg.Tables)
+	if len(tables) == 0 {
+		log.Warn().Msg("No tables matched the filter criteria.")
+		return nil
+	}
+	log.Info().Int("count", len(tables)).Msg("Tables selected for migration")
 
 	dependencies := make(map[string][]string)
 	for _, table := range tables {
@@ -85,16 +94,14 @@ func Run(ctx context.Context, cfg *config.Config) error {
 
 	// 5. Execute Pipeline
 	batchPool := types.NewBatchPool()
-
-	// FIX 1 APPLIED: Pass worker count to Transformer
 	transformer := pipeline.NewTransformer(cfg.Mappings, cfg.Workers)
 
 	for _, table := range migrationOrder {
-        // FIX 3: Get total rows for ETA calculation
+		// FIX: Reuse 'err' but declare 'totalRows'
 		totalRows, err := src.GetRowCount(ctx, table)
 		if err != nil {
 			log.Warn().Err(err).Str("table", table).Msg("Failed to get total row count; progress ETA disabled")
-			totalRows = -1 // Signal to disable ETA
+			totalRows = -1
 		}
 
 		log.Info().Str("table", table).Int64("total_rows", totalRows).Msg("Starting table migration")
@@ -128,23 +135,22 @@ func Run(ctx context.Context, cfg *config.Config) error {
 						rate = float64(processed) / duration
 					}
 
-                    // FIX 3: Calculate ETA
-                    etaStr := "N/A"
-                    if totalRows > 0 && rate > 0 {
-                        remaining := totalRows - processed
-                        if remaining < 0 {
-                            remaining = 0
-                        }
-                        secondsRemaining := float64(remaining) / rate
-                        etaStr = time.Duration(secondsRemaining * float64(time.Second)).Round(time.Second).String()
-                    }
+					etaStr := "N/A"
+					if totalRows > 0 && rate > 0 {
+						remaining := totalRows - processed
+						if remaining < 0 {
+							remaining = 0
+						}
+						secondsRemaining := float64(remaining) / rate
+						etaStr = time.Duration(secondsRemaining * float64(time.Second)).Round(time.Second).String()
+					}
 
 					log.Info().
 						Str("table", table).
 						Int64("rows", processed).
 						Float64("rate", rate).
 						Str("elapsed", fmt.Sprintf("%.1fs", duration)).
-                        Str("eta", etaStr). // Added ETA
+						Str("eta", etaStr).
 						Msg("progress")
 				case <-done:
 					return
@@ -153,14 +159,13 @@ func Run(ctx context.Context, cfg *config.Config) error {
 		}()
 
 		// Wait for completion
-		err := <-errChan
-		close(done) // Stop progress monitor
+		err = <-errChan // FIX: Re-assign to existing 'err' var
+		close(done)
 
-		// Record Stats
 		processed, failed := loader.GetStats()
 		stat := reporter.TableStat{
 			Name:            table,
-			RowsRead:        processed + failed, 
+			RowsRead:        processed + failed,
 			RowsWritten:     processed,
 			RowsFailed:      failed,
 			DurationSeconds: time.Since(tableStart).Seconds(),
@@ -181,6 +186,50 @@ func Run(ctx context.Context, cfg *config.Config) error {
 
 	log.Info().Msg("Full migration successful")
 	return nil
+}
+
+// Helper to filter tables based on Include/Exclude config
+func filterTables(allTables []string, filter config.TableFilter) []string {
+	var selected []string
+
+	// 1. If Include is not empty, start with only tables matching Include patterns
+	if len(filter.Include) > 0 {
+		for _, table := range allTables {
+			matched := false
+			for _, pattern := range filter.Include {
+				if match, _ := filepath.Match(pattern, table); match {
+					matched = true
+					break
+				}
+			}
+			if matched {
+				selected = append(selected, table)
+			}
+		}
+	} else {
+		// Default to all tables
+		selected = allTables
+	}
+
+	// 2. Remove tables matching Exclude patterns
+	if len(filter.Exclude) > 0 {
+		var finalSelection []string
+		for _, table := range selected {
+			excluded := false
+			for _, pattern := range filter.Exclude {
+				if match, _ := filepath.Match(pattern, table); match {
+					excluded = true
+					break
+				}
+			}
+			if !excluded {
+				finalSelection = append(finalSelection, table)
+			}
+		}
+		return finalSelection
+	}
+
+	return selected
 }
 
 func maskDSN(dsn string) string {

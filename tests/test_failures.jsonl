@@ -1,1 +1,2 @@
 {"timestamp":"2025-12-11T09:30:46+05:30","table":"users","data":{"active":true,"email":"duplicate@test.com","id":102},"error":"batch insert failed: Error 1062 (23000): Duplicate entry 'duplicate@test.com' for key 'users.email'"}
+{"timestamp":"2025-12-11T18:20:15+05:30","table":"users","data":{"active":true,"email":"duplicate@test.com","id":102},"error":"batch insert failed: Error 1062 (23000): Duplicate entry 'duplicate@test.com' for key 'users.email'"}

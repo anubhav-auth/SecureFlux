@@ -14,7 +14,8 @@ func TestMySQLAdapter_Integration(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	m := NewMySQLAdapter()
+	// FIX: Pass 'true' to allow insecure connection
+	m := NewMySQLAdapter(true)
 
 	// 1. Test Open & Ping
 	t.Run("Connect", func(t *testing.T) {
@@ -41,10 +42,10 @@ func TestMySQLAdapter_Integration(t *testing.T) {
 
 	// 3. Test Invalid Connection
 	t.Run("InvalidConnection", func(t *testing.T) {
-		badM := NewMySQLAdapter()
+		// FIX: Pass 'true' here as well
+		badM := NewMySQLAdapter(true)
 		// Wrong password
 		err := badM.Open(ctx, "user:wrongpassword@tcp(localhost:3306)/dest_db")
-		// MySQL driver often pings on Open, but strictly we check Ping too
 		if err == nil {
 			if pingErr := badM.Ping(ctx); pingErr == nil {
 				t.Error("Expected error for invalid credentials, got nil")

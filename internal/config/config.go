@@ -6,17 +6,21 @@ import (
 	"github.com/spf13/viper"
 )
 
-// Transformation defines a single rule for a column
 type Transformation struct {
 	Column string                 `mapstructure:"column"`
-	Action string                 `mapstructure:"action"` // lowercase, uppercase, drop, default
-	Params map[string]interface{} `mapstructure:"params"` // e.g., { "value": "default_val" }
+	Action string                 `mapstructure:"action"`
+	Params map[string]interface{} `mapstructure:"params"`
 }
 
-// TableMapping defines rules for a specific table
 type TableMapping struct {
 	Table           string           `mapstructure:"table"`
 	Transformations []Transformation `mapstructure:"transformations"`
+}
+
+// TableFilter defines include/exclude rules
+type TableFilter struct {
+	Include []string `mapstructure:"include"`
+	Exclude []string `mapstructure:"exclude"`
 }
 
 type Config struct {
@@ -28,17 +32,16 @@ type Config struct {
 	DLQPath        string         `mapstructure:"dlq_path"`
 	Mappings       []TableMapping `mapstructure:"mappings"`
 	
-	// Phase 7 New Fields
 	OutputPath string `mapstructure:"output"`
 	Quiet      bool   `mapstructure:"quiet"`
 	LogLevel   string `mapstructure:"log_level"`
-
-    // FIX 2: Security Field
     AllowInsecure bool `mapstructure:"allow_insecure"`
+	
+    // FIX: Add Table Filtering
+	Tables TableFilter `mapstructure:"tables"`
 }
 
 func LoadConfig(cfgFile string) (*Config, error) {
-	// 1. Set Defaults
 	viper.SetDefault("batch_size", 5000)
 	viper.SetDefault("workers", 4)
 	viper.SetDefault("error_threshold", 0.0)
@@ -46,10 +49,8 @@ func LoadConfig(cfgFile string) (*Config, error) {
 	viper.SetDefault("output", "migration_report.json")
 	viper.SetDefault("quiet", false)
 	viper.SetDefault("log_level", "info")
-    // Secure by default
-    viper.SetDefault("allow_insecure", false) 
+    viper.SetDefault("allow_insecure", false)
 
-	// 2. Load from Config File (if provided)
 	if cfgFile != "" {
 		viper.SetConfigFile(cfgFile)
 		if err := viper.ReadInConfig(); err != nil {
@@ -62,7 +63,6 @@ func LoadConfig(cfgFile string) (*Config, error) {
 		_ = viper.ReadInConfig() 
 	}
 
-	// 3. Environment Variables
 	viper.SetEnvPrefix("SYNQ")
 	viper.SetEnvKeyReplacer(strings.NewReplacer(".", "_", "-", "_"))
 	viper.AutomaticEnv()
