@@ -31,7 +31,6 @@ func Run(ctx context.Context, cfg *config.Config) error {
 	}()
 
 	// 1. Initialize Adapters
-	[cite_start]// FIX 2 APPLIED: Pass AllowInsecure flag to the Source Adapter [cite: 100, 136]
 	src := adapter.NewPostgresAdapter(cfg.AllowInsecure)
 	if err := src.Open(ctx, cfg.SourceDSN); err != nil {
 		exitCode = 2
@@ -84,12 +83,17 @@ func Run(ctx context.Context, cfg *config.Config) error {
 
 	// 5. Execute Pipeline
 	batchPool := types.NewBatchPool()
-
-	[cite_start]// FIX 1 APPLIED: Pass worker count to Transformer [cite: 130]
 	transformer := pipeline.NewTransformer(cfg.Mappings, cfg.Workers)
 
 	for _, table := range migrationOrder {
-		log.Info().Str("table", table).Msg("Starting table migration")
+        // FIX 3: Get total rows for ETA calculation
+		totalRows, err := src.GetRowCount(ctx, table)
+		if err != nil {
+			log.Warn().Err(err).Str("table", table).Msg("Failed to get total row count; progress ETA disabled")
+			totalRows = -1 // Signal to disable ETA
+		}
+
+		log.Info().Str("table", table).Int64("total_rows", totalRows).Msg("Starting table migration")
 
 		fetcher := pipeline.NewFetcher(src, batchPool, cfg.BatchSize)
 		loader := pipeline.NewLoader(dest, batchPool, dlqWriter, cfg.ErrorThreshold)
@@ -119,11 +123,24 @@ func Run(ctx context.Context, cfg *config.Config) error {
 					if duration > 0 {
 						rate = float64(processed) / duration
 					}
+
+                    // FIX 3: Calculate ETA
+                    etaStr := "N/A"
+                    if totalRows > 0 && rate > 0 {
+                        remaining := totalRows - processed
+                        if remaining < 0 {
+                            remaining = 0
+                        }
+                        secondsRemaining := float64(remaining) / rate
+                        etaStr = time.Duration(secondsRemaining * float64(time.Second)).Round(time.Second).String()
+                    }
+
 					log.Info().
 						Str("table", table).
 						Int64("rows", processed).
 						Float64("rate", rate).
 						Str("elapsed", fmt.Sprintf("%.1fs", duration)).
+                        Str("eta", etaStr). // Added ETA
 						Msg("progress")
 				case <-done:
 					return
@@ -139,7 +156,7 @@ func Run(ctx context.Context, cfg *config.Config) error {
 		processed, failed := loader.GetStats()
 		stat := reporter.TableStat{
 			Name:            table,
-			RowsRead:        processed + failed, // Approximation for MVP
+			RowsRead:        processed + failed, 
 			RowsWritten:     processed,
 			RowsFailed:      failed,
 			DurationSeconds: time.Since(tableStart).Seconds(),
