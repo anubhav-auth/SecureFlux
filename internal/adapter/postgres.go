@@ -14,7 +14,6 @@ type PostgresAdapter struct {
 	allowInsecure bool
 }
 
-// Update constructor to accept security flag
 func NewPostgresAdapter(allowInsecure bool) *PostgresAdapter {
 	return &PostgresAdapter{
 		allowInsecure: allowInsecure,
@@ -22,28 +21,15 @@ func NewPostgresAdapter(allowInsecure bool) *PostgresAdapter {
 }
 
 func (p *PostgresAdapter) Open(ctx context.Context, dsn string) error {
-	// Parse the config first to check parameters
 	pgCfg, err := pgx.ParseConfig(dsn)
 	if err != nil {
 		return fmt.Errorf("failed to parse DSN: %w", err)
 	}
 
-	// FIX 2: Enforce TLS
-	// pgx defaults to prefer/verify-ca depending on env, but explicit "disable" is dangerous.
-	// If !allowInsecure, we reject "disable".
-    // Note: In pgx, SSLMode is internal, but we can check the FallbackConfig or just the string for MVP.
-    // However, checking the parsed config is safer. 
-    // pgxConfig.Config.TLSConfig is nil if sslmode=disable usually, OR we check the raw map if accessible.
-    // Simplest robust check for this MVP: check if the user explicitly requested disabling it in the string
-    // OR if the resulting config has no TLS config AND we aren't allowing insecure.
-    
-    // Check strict enforcement:
-    if !p.allowInsecure {
+	if !p.allowInsecure {
         if strings.Contains(dsn, "sslmode=disable") {
              return fmt.Errorf("insecure connection (sslmode=disable) rejected; use --allow-insecure to override")
         }
-        // Ideally we would inspect pgCfg.TLSConfig, but pgx setup is complex. 
-        // The text search catches the explicit user intent to disable it.
     }
 
 	conn, err := pgx.ConnectConfig(ctx, pgCfg)
@@ -54,7 +40,6 @@ func (p *PostgresAdapter) Open(ctx context.Context, dsn string) error {
 	return nil
 }
 
-// ... [Rest of the file remains exactly the same] ...
 func (p *PostgresAdapter) Close(ctx context.Context) error {
 	if p.conn != nil {
 		return p.conn.Close(ctx)
@@ -257,8 +242,8 @@ func (p *PostgresAdapter) InsertBatch(ctx context.Context, batch *types.Batch) e
 	return tx.Commit(ctx)
 }
 
+// FIX 3: Implementation of GetRowCount for ETA calculation
 func (p *PostgresAdapter) GetRowCount(ctx context.Context, tableName string) (int64, error) {
-    // Use quoted identifier for safety
     query := fmt.Sprintf("SELECT COUNT(*) FROM \"%s\"", tableName)
     
     var count int64
