@@ -31,6 +31,7 @@ func Run(ctx context.Context, cfg *config.Config) error {
 	}()
 
 	// 1. Initialize Adapters
+	// FIX 2 APPLIED: Pass AllowInsecure flag to the Source Adapter
 	src := adapter.NewPostgresAdapter(cfg.AllowInsecure)
 	if err := src.Open(ctx, cfg.SourceDSN); err != nil {
 		exitCode = 2
@@ -38,7 +39,8 @@ func Run(ctx context.Context, cfg *config.Config) error {
 	}
 	defer src.Close(ctx)
 
-	dest := adapter.NewMySQLAdapter()
+	// FIX 2 APPLIED: Pass AllowInsecure flag to the Destination Adapter (MySQL)
+	dest := adapter.NewMySQLAdapter(cfg.AllowInsecure)
 	if err := dest.Open(ctx, cfg.DestDSN); err != nil {
 		exitCode = 2
 		return fmt.Errorf("failed to open destination: %w", err)
@@ -83,6 +85,8 @@ func Run(ctx context.Context, cfg *config.Config) error {
 
 	// 5. Execute Pipeline
 	batchPool := types.NewBatchPool()
+
+	// FIX 1 APPLIED: Pass worker count to Transformer
 	transformer := pipeline.NewTransformer(cfg.Mappings, cfg.Workers)
 
 	for _, table := range migrationOrder {
