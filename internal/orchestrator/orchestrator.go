@@ -32,18 +32,21 @@ func Run(ctx context.Context, cfg *config.Config) error {
 		}
 	}()
 
+    // Prepare Adapter Options
+    opts := make(map[string]string)
+    if cfg.AllowInsecure {
+        opts["allow_insecure"] = "true"
+    }
+
 	// 1. Initialize Adapters via Registry (v2)
-	// We use GetSource and GetDestination which parse the scheme internally.
-	src, err := adapter.GetSource(cfg.SourceDSN)
+	src, err := adapter.GetSource(cfg.SourceDSN, opts)
 	if err != nil {
 		exitCode = 6 // Adapter Error
 		return fmt.Errorf("failed to initialize source adapter: %w", err)
 	}
-	// Note: We might need to pass specific config options like AllowInsecure here
-	// currently Registry creates a fresh config. In a full impl, we'd merge cfg.AllowInsecure into options.
 	defer src.Close()
 
-	dest, err := adapter.GetDestination(cfg.DestDSN)
+	dest, err := adapter.GetDestination(cfg.DestDSN, opts)
 	if err != nil {
 		exitCode = 6 // Adapter Error
 		return fmt.Errorf("failed to initialize destination adapter: %w", err)
@@ -93,7 +96,6 @@ func Run(ctx context.Context, cfg *config.Config) error {
 
 	// 4. Capability Check & Dependency Analysis
 	srcCaps := src.Capabilities()
-	// destCaps := dest.Capabilities() // Unused variable for now, but used in Configurator
 
 	var dependencies []types.Dependency
 	if srcCaps.HasDependencies {
@@ -124,8 +126,6 @@ func Run(ctx context.Context, cfg *config.Config) error {
 			strat, _ = strategy.Get("topological")
 			log.Info().Msg("Auto-selected strategy: topological")
 		} else {
-			// If source has parallel read capability and no dependencies, we could chose Parallel,
-			// but Alphabetical is safer deterministic default.
 			strat, _ = strategy.Get("alphabetical")
 			log.Info().Msg("Auto-selected strategy: alphabetical")
 		}
@@ -154,11 +154,6 @@ func Run(ctx context.Context, cfg *config.Config) error {
 	transformer := pipeline.NewTransformer(cfg.Mappings, cfg.Workers)
 
 	for _, resourceName := range migrationOrder {
-		// Estimate rows (if supported, otherwise -1)
-		// Note: We need to extend SourceAdapter interface or assume capabilities for row counts.
-		// For now, we skip precise row count or add it to interface in a future fix.
-		totalRows := int64(-1) 
-		
 		log.Info().Str("resource", resourceName).Msg("Starting resource migration")
 
 		// Construct Pipeline Stages
