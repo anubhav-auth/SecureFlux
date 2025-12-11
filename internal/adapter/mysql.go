@@ -23,11 +23,7 @@ func NewMySQLAdapter(allowInsecure bool) *MySQLAdapter {
 }
 
 func (m *MySQLAdapter) Open(ctx context.Context, dsn string) error {
-	// FIX 2: Security Enforcement
-	// MySQL driver defaults to no TLS if 'tls' param is missing or false.
 	if !m.allowInsecure {
-		// This is a basic check. Strictly, we look for 'tls=true', 'tls=skip-verify', or a custom config name.
-		// If 'tls=' is missing, or explicitly set to false, we reject.
 		hasTLS := strings.Contains(dsn, "tls=")
 		tlsDisabled := strings.Contains(dsn, "tls=false")
 
@@ -36,12 +32,19 @@ func (m *MySQLAdapter) Open(ctx context.Context, dsn string) error {
 		}
 	}
 
-	db, err := sql.Open("mysql", dsn)
-	if err != nil {
-		return fmt.Errorf("failed to open mysql connection: %w", err)
-	}
-	m.db = db
-	return m.Ping(ctx)
+	// FIX 4: Connection Retry (FR-C08)
+	return withRetry(ctx, "mysql_connect", func() error {
+		db, err := sql.Open("mysql", dsn)
+		if err != nil {
+			return err
+		}
+		if err := db.PingContext(ctx); err != nil {
+			db.Close()
+			return err
+		}
+		m.db = db
+		return nil
+	})
 }
 
 func (m *MySQLAdapter) Close(ctx context.Context) error {

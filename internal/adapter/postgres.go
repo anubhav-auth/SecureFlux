@@ -27,17 +27,25 @@ func (p *PostgresAdapter) Open(ctx context.Context, dsn string) error {
 	}
 
 	if !p.allowInsecure {
-        if strings.Contains(dsn, "sslmode=disable") {
-             return fmt.Errorf("insecure connection (sslmode=disable) rejected; use --allow-insecure to override")
-        }
-    }
-
-	conn, err := pgx.ConnectConfig(ctx, pgCfg)
-	if err != nil {
-		return fmt.Errorf("failed to connect to postgres: %w", err)
+		if strings.Contains(dsn, "sslmode=disable") {
+			return fmt.Errorf("insecure connection (sslmode=disable) rejected; use --allow-insecure to override")
+		}
 	}
-	p.conn = conn
-	return nil
+
+	// FIX 4: Connection Retry (FR-C08)
+	return withRetry(ctx, "postgres_connect", func() error {
+		conn, err := pgx.ConnectConfig(ctx, pgCfg)
+		if err != nil {
+			return err
+		}
+		// Verify with Ping
+		if err := conn.Ping(ctx); err != nil {
+			conn.Close(ctx)
+			return err
+		}
+		p.conn = conn
+		return nil
+	})
 }
 
 func (p *PostgresAdapter) Close(ctx context.Context) error {
