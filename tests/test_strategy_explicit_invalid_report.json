@@ -1,8 +1,8 @@
 {
   "status": "failed",
-  "started_at": "2025-12-11T22:12:18.745808821+05:30",
-  "completed_at": "2025-12-11T22:12:19.04345132+05:30",
-  "duration_seconds": 0.297642469,
+  "started_at": "2025-12-11T22:23:20.320077361+05:30",
+  "completed_at": "2025-12-11T22:23:20.604267362+05:30",
+  "duration_seconds": 0.284190031,
   "source": "[REDACTED]",
   "destination": "[REDACTED]",
   "tables": [
@@ -11,7 +11,7 @@
       "rows_read": 50,
       "rows_written": 0,
       "rows_failed": 50,
-      "duration_seconds": 0.232687734
+      "duration_seconds": 0.222381518
     }
   ],
   "totals": {

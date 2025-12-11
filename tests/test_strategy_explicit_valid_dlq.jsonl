@@ -103,3 +103,4 @@
 {"timestamp":"2025-12-11T21:46:09+05:30","table":"users","data":{"active":true,"email":"duplicate@test.com","id":102},"error":"batch insert failed: Error 1062 (23000): Duplicate entry 'duplicate@test.com' for key 'users.email'"}
 {"timestamp":"2025-12-11T21:48:06+05:30","table":"users","data":{"active":true,"email":"duplicate@test.com","id":102},"error":"batch insert failed: Error 1062 (23000): Duplicate entry 'duplicate@test.com' for key 'users.email'"}
 {"timestamp":"2025-12-11T22:12:18+05:30","table":"users","data":{"active":true,"email":"duplicate@test.com","id":102},"error":"batch insert failed: Error 1062 (23000): Duplicate entry 'duplicate@test.com' for key 'users.email'"}
+{"timestamp":"2025-12-11T22:23:20+05:30","table":"users","data":{"active":true,"email":"duplicate@test.com","id":102},"error":"batch insert failed: Error 1062 (23000): Duplicate entry 'duplicate@test.com' for key 'users.email'"}
