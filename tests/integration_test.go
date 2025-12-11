@@ -8,7 +8,7 @@ import (
 	"github.com/anubhav-auth/synq/internal/config"
 	"github.com/anubhav-auth/synq/internal/orchestrator"
 	_ "github.com/go-sql-driver/mysql"
-	_ "github.com/jackc/pgx/v5/stdlib" // Use pgx stdlib adapter
+	_ "github.com/jackc/pgx/v5/stdlib" 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -29,10 +29,12 @@ func TestEndToEndMigration(t *testing.T) {
 		DestDSN:        DestDSN,
 		BatchSize:      100,
 		Workers:        2,
-		ErrorThreshold: 0.1, // Allow 10% errors
+		ErrorThreshold: 0.1, 
 		DLQPath:        "test_failures.jsonl",
 		OutputPath:     "test_report.json",
-		Mappings:       nil, // No transformations for this base test
+		Mappings:       nil, 
+        // FIX: Must enable this for test DSNs to work
+        AllowInsecure:  true, 
 	}
 
 	// 3. Run the Migration
@@ -43,6 +45,7 @@ func TestEndToEndMigration(t *testing.T) {
 	verifyDestinationData(t)
 }
 
+// [rest of file remains the same: resetDatabases, verifyDestinationData]
 func resetDatabases(t *testing.T) {
 	// --- Setup Source (Postgres) ---
 	srcDB, err := sql.Open("pgx", SourceDSN)

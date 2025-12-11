@@ -14,7 +14,8 @@ func TestPostgresAdapter_Integration(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	p := NewPostgresAdapter()
+	// FIX: Pass 'true' to allow insecure connection to local Docker container
+	p := NewPostgresAdapter(true)
 
 	// 1. Test Open & Ping
 	t.Run("Connect", func(t *testing.T) {
@@ -43,7 +44,8 @@ func TestPostgresAdapter_Integration(t *testing.T) {
 
 	// 3. Test Invalid Connection
 	t.Run("InvalidConnection", func(t *testing.T) {
-		badP := NewPostgresAdapter()
+		// FIX: Pass 'true' here as well to test the connection logic, not the security check
+		badP := NewPostgresAdapter(true)
 		// Wrong port
 		err := badP.Open(ctx, "postgres://user:password@localhost:9999/source_db")
 		if err == nil {

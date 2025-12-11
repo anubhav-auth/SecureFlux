@@ -52,9 +52,6 @@ func (t *Transformer) Start(ctx context.Context, input <-chan *types.Batch) <-ch
 				}
 
 				// Apply transformations if rules exist for this table
-				// Note: map reads are concurrent-safe, writes are not.
-				// Since we only read t.mappings, this is safe.
-				// Batch modification happens on unique batch instances owned by this worker.
 				if rules, ok := t.mappings[batch.TableName]; ok {
 					t.applyTransformations(batch, rules)
 				}
@@ -108,6 +105,50 @@ func (t *Transformer) applyRule(row types.Row, rule config.Transformation) {
 		if val == nil {
 			if defVal, ok := rule.Params["value"]; ok {
 				row[rule.Column] = defVal
+			}
+		}
+	case "mask":
+		// NEW: Redact sensitive data (e.g., ****1234)
+		if exists && val != nil {
+			if strVal, ok := val.(string); ok {
+				visible := 4 // Default visible characters at end
+				if v, ok := rule.Params["visible_chars"]; ok {
+					if i, ok := v.(int); ok {
+						visible = i
+					} else if f, ok := v.(float64); ok { // Handle JSON number type
+						visible = int(f)
+					}
+				}
+
+				maskChar := "*" // Default mask character
+				if v, ok := rule.Params["mask_char"]; ok {
+					if s, ok := v.(string); ok {
+						maskChar = s
+					}
+				}
+
+				if len(strVal) > visible {
+					maskedLen := len(strVal) - visible
+					row[rule.Column] = strings.Repeat(maskChar, maskedLen) + strVal[maskedLen:]
+				}
+			}
+		}
+	case "truncate":
+		// NEW: Limit string length
+		if exists && val != nil {
+			if strVal, ok := val.(string); ok {
+				limit := 0
+				if v, ok := rule.Params["length"]; ok {
+					if i, ok := v.(int); ok {
+						limit = i
+					} else if f, ok := v.(float64); ok {
+						limit = int(f)
+					}
+				}
+
+				if limit > 0 && len(strVal) > limit {
+					row[rule.Column] = strVal[:limit]
+				}
 			}
 		}
 	}

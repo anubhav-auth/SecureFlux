@@ -4,26 +4,47 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strings"
+
+	"github.com/anubhav-auth/synq/internal/types"
 	_ "github.com/go-sql-driver/mysql"
-    "strings"
-    "github.com/anubhav-auth/synq/internal/types"
 )
 
 type MySQLAdapter struct {
-	db *sql.DB
+	db            *sql.DB
+	allowInsecure bool
 }
 
-func NewMySQLAdapter() *MySQLAdapter {
-	return &MySQLAdapter{}
+// Updated constructor for Fix 2 (TLS)
+func NewMySQLAdapter(allowInsecure bool) *MySQLAdapter {
+	return &MySQLAdapter{
+		allowInsecure: allowInsecure,
+	}
 }
 
 func (m *MySQLAdapter) Open(ctx context.Context, dsn string) error {
-	db, err := sql.Open("mysql", dsn)
-	if err != nil {
-		return fmt.Errorf("failed to open mysql connection: %w", err)
+	if !m.allowInsecure {
+		hasTLS := strings.Contains(dsn, "tls=")
+		tlsDisabled := strings.Contains(dsn, "tls=false")
+
+		if !hasTLS || tlsDisabled {
+			return fmt.Errorf("insecure connection rejected (missing or disabled 'tls' param); use --allow-insecure to override")
+		}
 	}
-	m.db = db
-	return m.Ping(ctx)
+
+	// FIX 4: Connection Retry (FR-C08)
+	return withRetry(ctx, "mysql_connect", func() error {
+		db, err := sql.Open("mysql", dsn)
+		if err != nil {
+			return err
+		}
+		if err := db.PingContext(ctx); err != nil {
+			db.Close()
+			return err
+		}
+		m.db = db
+		return nil
+	})
 }
 
 func (m *MySQLAdapter) Close(ctx context.Context) error {
@@ -120,7 +141,6 @@ func (m *MySQLAdapter) GetForeignKeys(ctx context.Context, tableName string) ([]
 }
 
 func (m *MySQLAdapter) OpenCursor(ctx context.Context, tableName string) (RowIterator, error) {
-	// For MySQL, a standard Query streams if the rows are read one by one.
 	query := fmt.Sprintf("SELECT * FROM %s", tableName)
 	rows, err := m.db.QueryContext(ctx, query)
 	if err != nil {
@@ -130,7 +150,6 @@ func (m *MySQLAdapter) OpenCursor(ctx context.Context, tableName string) (RowIte
 	return &MySQLIterator{rows: rows}, nil
 }
 
-// MySQLIterator wraps sql.Rows to satisfy RowIterator
 type MySQLIterator struct {
 	rows *sql.Rows
 }
@@ -179,7 +198,7 @@ func (m *MySQLAdapter) InsertBatch(ctx context.Context, batch *types.Batch) erro
 		if i > 0 {
 			queryBuilder.WriteString(", ")
 		}
-		queryBuilder.WriteString(fmt.Sprintf("`%s`", col)) // Backticks for MySQL
+		queryBuilder.WriteString(fmt.Sprintf("`%s`", col)) 
 	}
 	queryBuilder.WriteString(") VALUES ")
 
@@ -194,7 +213,7 @@ func (m *MySQLAdapter) InsertBatch(ctx context.Context, batch *types.Batch) erro
 			if cIdx > 0 {
 				queryBuilder.WriteString(", ")
 			}
-			queryBuilder.WriteString("?") // MySQL placeholder
+			queryBuilder.WriteString("?")
 			args = append(args, row[col])
 		}
 		queryBuilder.WriteString(")")
@@ -206,4 +225,16 @@ func (m *MySQLAdapter) InsertBatch(ctx context.Context, batch *types.Batch) erro
 	}
 
 	return tx.Commit()
+}
+
+// FIX 3: Implementation of GetRowCount for ETA calculation
+func (m *MySQLAdapter) GetRowCount(ctx context.Context, tableName string) (int64, error) {
+    query := fmt.Sprintf("SELECT COUNT(*) FROM `%s`", tableName)
+    
+    var count int64
+    err := m.db.QueryRowContext(ctx, query).Scan(&count)
+    if err != nil {
+        return 0, fmt.Errorf("failed to get row count for table %s: %w", tableName, err)
+    }
+    return count, nil
 }

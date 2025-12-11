@@ -4,25 +4,48 @@ import (
 	"context"
 	"fmt"
 	"strings"
-    "github.com/anubhav-auth/synq/internal/types"
+
+	"github.com/anubhav-auth/synq/internal/types"
 	"github.com/jackc/pgx/v5"
 )
 
 type PostgresAdapter struct {
-	conn *pgx.Conn
+	conn          *pgx.Conn
+	allowInsecure bool
 }
 
-func NewPostgresAdapter() *PostgresAdapter {
-	return &PostgresAdapter{}
+func NewPostgresAdapter(allowInsecure bool) *PostgresAdapter {
+	return &PostgresAdapter{
+		allowInsecure: allowInsecure,
+	}
 }
 
 func (p *PostgresAdapter) Open(ctx context.Context, dsn string) error {
-	conn, err := pgx.Connect(ctx, dsn)
+	pgCfg, err := pgx.ParseConfig(dsn)
 	if err != nil {
-		return fmt.Errorf("failed to connect to postgres: %w", err)
+		return fmt.Errorf("failed to parse DSN: %w", err)
 	}
-	p.conn = conn
-	return nil
+
+	if !p.allowInsecure {
+		if strings.Contains(dsn, "sslmode=disable") {
+			return fmt.Errorf("insecure connection (sslmode=disable) rejected; use --allow-insecure to override")
+		}
+	}
+
+	// FIX 4: Connection Retry (FR-C08)
+	return withRetry(ctx, "postgres_connect", func() error {
+		conn, err := pgx.ConnectConfig(ctx, pgCfg)
+		if err != nil {
+			return err
+		}
+		// Verify with Ping
+		if err := conn.Ping(ctx); err != nil {
+			conn.Close(ctx)
+			return err
+		}
+		p.conn = conn
+		return nil
+	})
 }
 
 func (p *PostgresAdapter) Close(ctx context.Context) error {
@@ -89,7 +112,6 @@ func (p *PostgresAdapter) GetColumns(ctx context.Context, tableName string) ([]C
 }
 
 func (p *PostgresAdapter) GetForeignKeys(ctx context.Context, tableName string) ([]ForeignKey, error) {
-	// Query to find foreign keys by joining key_column_usage and constraint_column_usage
 	query := `
 		SELECT
 			kcu.column_name,
@@ -126,18 +148,12 @@ func (p *PostgresAdapter) GetForeignKeys(ctx context.Context, tableName string) 
 	return fks, nil
 }
 
-// OpenCursor implements streaming using a transaction and pgx's native streaming support.
-// This satisfies FR-T01 (Server-side cursors).
 func (p *PostgresAdapter) OpenCursor(ctx context.Context, tableName string) (RowIterator, error) {
-	// 1. Start a transaction for the cursor
 	tx, err := p.conn.Begin(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to begin transaction: %w", err)
 	}
 
-	// 2. Query using the transaction. 
-	// pgx automatically uses a portal (server-side cursor) for Query results,
-	// streaming rows instead of loading them all into memory.
 	query := fmt.Sprintf("SELECT * FROM %s", tableName)
 	rows, err := tx.Query(ctx, query)
 	if err != nil {
@@ -148,7 +164,6 @@ func (p *PostgresAdapter) OpenCursor(ctx context.Context, tableName string) (Row
 	return &PostgresIterator{rows: rows, tx: tx}, nil
 }
 
-// PostgresIterator wraps pgx.Rows to satisfy RowIterator and handle Tx cleanup.
 type PostgresIterator struct {
 	rows pgx.Rows
 	tx   pgx.Tx
@@ -163,7 +178,6 @@ func (it *PostgresIterator) Scan(dest ...interface{}) error {
 }
 
 func (it *PostgresIterator) Columns() ([]string, error) {
-	// pgx returns FieldDescription, we must convert to strings
 	fds := it.rows.FieldDescriptions()
 	names := make([]string, len(fds))
 	for i, fd := range fds {
@@ -174,7 +188,6 @@ func (it *PostgresIterator) Columns() ([]string, error) {
 
 func (it *PostgresIterator) Close() {
 	it.rows.Close()
-	// Commit the transaction (read-only) to release resources
 	it.tx.Commit(context.Background())
 }
 
@@ -187,35 +200,29 @@ func (p *PostgresAdapter) InsertBatch(ctx context.Context, batch *types.Batch) e
 		return nil
 	}
 
-	// 1. Start Transaction
 	tx, err := p.conn.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("failed to begin transaction: %w", err)
 	}
-	// Rollback if not committed
 	defer tx.Rollback(ctx)
 
-	// 2. Extract Columns from first row
 	firstRow := batch.Rows[0]
 	cols := make([]string, 0, len(firstRow))
 	for k := range firstRow {
 		cols = append(cols, k)
 	}
 
-	// 3. Build Query: INSERT INTO table (col1, col2) VALUES ($1, $2), ($3, $4)...
 	var queryBuilder strings.Builder
 	queryBuilder.WriteString(fmt.Sprintf("INSERT INTO %s (", batch.TableName))
 	
-    // Write columns
 	for i, col := range cols {
 		if i > 0 {
 			queryBuilder.WriteString(", ")
 		}
-		queryBuilder.WriteString(fmt.Sprintf("\"%s\"", col)) // Quote columns for safety
+		queryBuilder.WriteString(fmt.Sprintf("\"%s\"", col)) 
 	}
 	queryBuilder.WriteString(") VALUES ")
 
-	// Flatten values and build placeholders
 	args := make([]interface{}, 0, len(batch.Rows)*len(cols))
 	paramCount := 1
 	
@@ -235,12 +242,22 @@ func (p *PostgresAdapter) InsertBatch(ctx context.Context, batch *types.Batch) e
 		queryBuilder.WriteString(")")
 	}
 
-	// 4. Execute
 	_, err = tx.Exec(ctx, queryBuilder.String(), args...)
 	if err != nil {
 		return fmt.Errorf("batch insert failed: %w", err)
 	}
 
-	// 5. Commit
 	return tx.Commit(ctx)
+}
+
+// FIX 3: Implementation of GetRowCount for ETA calculation
+func (p *PostgresAdapter) GetRowCount(ctx context.Context, tableName string) (int64, error) {
+    query := fmt.Sprintf("SELECT COUNT(*) FROM \"%s\"", tableName)
+    
+    var count int64
+    err := p.conn.QueryRow(ctx, query).Scan(&count)
+    if err != nil {
+        return 0, fmt.Errorf("failed to get row count for table %s: %w", tableName, err)
+    }
+    return count, nil
 }
