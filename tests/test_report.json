@@ -1,8 +1,8 @@
 {
   "status": "completed_with_warnings",
-  "started_at": "2025-12-11T18:24:41.340907306+05:30",
-  "completed_at": "2025-12-11T18:24:41.442411338+05:30",
-  "duration_seconds": 0.101504052,
+  "started_at": "2025-12-11T19:26:19.663646738+05:30",
+  "completed_at": "2025-12-11T19:26:19.743220555+05:30",
+  "duration_seconds": 0.079573777,
   "source": "[REDACTED]",
   "destination": "[REDACTED]",
   "tables": [
@@ -11,14 +11,14 @@
       "rows_read": 102,
       "rows_written": 101,
       "rows_failed": 1,
-      "duration_seconds": 0.02744154
+      "duration_seconds": 0.02366361
     },
     {
       "name": "orders",
       "rows_read": 50,
       "rows_written": 50,
       "rows_failed": 0,
-      "duration_seconds": 0.010234374
+      "duration_seconds": 0.007362802
     }
   ],
   "totals": {
