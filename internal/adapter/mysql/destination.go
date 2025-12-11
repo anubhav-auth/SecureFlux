@@ -47,6 +47,12 @@ func (m *MySQLDestination) Connect(ctx context.Context, cfg adapter.AdapterConfi
 		}
 	}
 
+	// Strip scheme if present (e.g., "mysql://user:pass@tcp...")
+	// The driver expects "user:pass@tcp..."
+	if strings.HasPrefix(dsn, "mysql://") {
+		dsn = strings.TrimPrefix(dsn, "mysql://")
+	}
+
 	db, err := sql.Open("mysql", dsn)
 	if err != nil {
 		return fmt.Errorf("mysql open failed: %w", err)
@@ -148,12 +154,11 @@ func (m *MySQLDestination) WriteBatch(ctx context.Context, batch types.GenericBa
 	_, err = tx.ExecContext(ctx, queryBuilder.String(), args...)
 	if err != nil {
 		// Transaction failed; entire batch failed
-		// Return 0 written, all failed, and the error
 		return &adapter.WriteResult{
 			RowsWritten: 0,
 			RowsFailed:  int64(len(batch.Records)),
 			Errors:      []error{err},
-		}, err // Return error to trigger fallback or DLQ logic in Loader
+		}, err 
 	}
 
 	if err := tx.Commit(); err != nil {
@@ -171,7 +176,6 @@ func (m *MySQLDestination) WriteBatch(ctx context.Context, batch types.GenericBa
 }
 
 func (m *MySQLDestination) Commit(ctx context.Context) error {
-	// Transactions are handled per-batch in WriteBatch for v2.0 MVP pipeline.
 	return nil
 }
 
@@ -180,7 +184,7 @@ func (m *MySQLDestination) Capabilities() adapter.DestinationCapabilities {
 		RequiresSchema:         true,
 		SupportsTransactions:   true,
 		SupportsBulkInsert:     true,
-		SupportsUpsert:         false, // Kept false to match v1 behavior (fail on duplicates)
+		SupportsUpsert:         false, 
 		SupportsSchemaCreation: false,
 		SupportsIdempotent:     false,
 	}
