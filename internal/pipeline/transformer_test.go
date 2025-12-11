@@ -22,32 +22,39 @@ func TestTransformer_Integration(t *testing.T) {
 		},
 	}
 
-	// FIX APPLIED: Added worker count "1" to match new signature
 	transformer := NewTransformer(mappings, 1)
 
-	// 2. Setup Test Data
+	// 2. Setup Test Data using GenericRecord
 	// Row 1: Needs all transformations
-	row1 := types.Row{
-		"email":  "Test@Example.com",
-		"code":   "abc",
-		"secret": "hidden_value",
-		"role":   nil, // Should be replaced by default
-		"age":    25,  // Should be untouched
+	rec1 := types.GenericRecord{
+		ID:       "1",
+		Resource: "users",
+		Data: map[string]interface{}{
+			"email":  "Test@Example.com",
+			"code":   "abc",
+			"secret": "hidden_value",
+			"role":   nil, // Should be replaced by default
+			"age":    25,  // Should be untouched
+		},
 	}
 
 	// Row 2: Should NOT accept default for 'role'
-	row2 := types.Row{
-		"email": "A@b.com",
-		"role":  "admin",
+	rec2 := types.GenericRecord{
+		ID:       "2",
+		Resource: "users",
+		Data: map[string]interface{}{
+			"email": "A@b.com",
+			"role":  "admin",
+		},
 	}
 
-	batch := &types.Batch{
-		TableName: "users",
-		Rows:      []types.Row{row1, row2},
+	batch := &types.GenericBatch{
+		Resource: "users",
+		Records:  []types.GenericRecord{rec1, rec2},
 	}
 
 	// 3. Run Pipeline
-	inCh := make(chan *types.Batch, 1)
+	inCh := make(chan *types.GenericBatch, 1)
 	inCh <- batch
 	close(inCh)
 
@@ -55,36 +62,36 @@ func TestTransformer_Integration(t *testing.T) {
 	resultBatch := <-outCh
 
 	// 4. Verify Results
-	if len(resultBatch.Rows) != 2 {
-		t.Fatalf("Expected 2 rows, got %d", len(resultBatch.Rows))
+	if len(resultBatch.Records) != 2 {
+		t.Fatalf("Expected 2 records, got %d", len(resultBatch.Records))
 	}
 
-	r1 := resultBatch.Rows[0]
+	r1Data := resultBatch.Records[0].Data
 	
 	// Check Lowercase
-	if r1["email"] != "test@example.com" {
-		t.Errorf("Lowercase failed. Got: %v", r1["email"])
+	if r1Data["email"] != "test@example.com" {
+		t.Errorf("Lowercase failed. Got: %v", r1Data["email"])
 	}
 	// Check Uppercase
-	if r1["code"] != "ABC" {
-		t.Errorf("Uppercase failed. Got: %v", r1["code"])
+	if r1Data["code"] != "ABC" {
+		t.Errorf("Uppercase failed. Got: %v", r1Data["code"])
 	}
 	// Check Drop
-	if _, exists := r1["secret"]; exists {
+	if _, exists := r1Data["secret"]; exists {
 		t.Errorf("Drop failed. Key 'secret' still exists.")
 	}
 	// Check Default
-	if r1["role"] != "guest" {
-		t.Errorf("Default failed. Got: %v, Want: guest", r1["role"])
+	if r1Data["role"] != "guest" {
+		t.Errorf("Default failed. Got: %v, Want: guest", r1Data["role"])
 	}
 	// Check Untouched
-	if r1["age"] != 25 {
-		t.Errorf("Untouched column changed. Got: %v", r1["age"])
+	if r1Data["age"] != 25 {
+		t.Errorf("Untouched column changed. Got: %v", r1Data["age"])
 	}
 
-	r2 := resultBatch.Rows[1]
+	r2Data := resultBatch.Records[1].Data
 	// Check Default logic (should not overwrite existing)
-	if r2["role"] != "admin" {
-		t.Errorf("Default overwrote existing value. Got: %v", r2["role"])
+	if r2Data["role"] != "admin" {
+		t.Errorf("Default overwrote existing value. Got: %v", r2Data["role"])
 	}
 }
