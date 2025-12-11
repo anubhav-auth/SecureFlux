@@ -256,3 +256,15 @@ func (p *PostgresAdapter) InsertBatch(ctx context.Context, batch *types.Batch) e
 
 	return tx.Commit(ctx)
 }
+
+func (p *PostgresAdapter) GetRowCount(ctx context.Context, tableName string) (int64, error) {
+    // Use quoted identifier for safety
+    query := fmt.Sprintf("SELECT COUNT(*) FROM \"%s\"", tableName)
+    
+    var count int64
+    err := p.conn.QueryRow(ctx, query).Scan(&count)
+    if err != nil {
+        return 0, fmt.Errorf("failed to get row count for table %s: %w", tableName, err)
+    }
+    return count, nil
+}
