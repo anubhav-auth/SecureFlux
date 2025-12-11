@@ -1,50 +1,66 @@
 package types
 
-import (
-	"sync"
-)
-
+// Row is the v1 representation (Keep for v1 compat).
 type Row map[string]interface{}
 
+// Batch is the v1 representation (Keep for v1 compat).
 type Batch struct {
 	TableName string
 	Rows      []Row
-	Error     error 
+	Error     error
 }
 
-// GenericBatch is a placeholder for the v2 universal batch structure.
-// Detailed implementation will be added in Phase 11.
+// RecordError captures failures specific to a single record within a batch.
+type RecordError struct {
+	ID    string
+	Error error
+}
+
+// SourceMetadata captures batch-level metadata from the source adapter.
+type SourceMetadata struct {
+	CursorPosition string
+	BatchID        string
+}
+
+// GenericBatch is the v2 universal batch container.
+// Requirement: Phase 11 Deliverables [cite: 924]
 type GenericBatch struct {
-	ID string
+	BatchID    string
+	Resource   string
+	Records    []GenericRecord
+	SourceMeta SourceMetadata
+	Errors     []RecordError
 }
 
-// BatchPool manages reusable Batch objects to reduce GC pressure.
-// Requirement: TR-13
-type BatchPool struct {
-	pool sync.Pool
-}
-
-// NewBatchPool initializes a pool for Batches.
-func NewBatchPool() *BatchPool {
-	return &BatchPool{
-		pool: sync.Pool{
-			New: func() interface{} {
-				return &Batch{
-					Rows: make([]Row, 0, 5000),
-				}
-			},
-		},
+// Clone creates a deep copy of the GenericBatch.
+// Requirement: Phase 11 Deliverables [cite: 935]
+func (b *GenericBatch) Clone() GenericBatch {
+	newBatch := GenericBatch{
+		BatchID:    b.BatchID,
+		Resource:   b.Resource,
+		SourceMeta: b.SourceMeta, // Value copy is fine
+		Records:    make([]GenericRecord, len(b.Records)),
+		Errors:     make([]RecordError, len(b.Errors)),
 	}
-}
 
-// Get retrieves a Batch from the pool.
-func (bp *BatchPool) Get() *Batch {
-	return bp.pool.Get().(*Batch)
-}
+	// Deep copy records
+	for i, r := range b.Records {
+		newRec := r // Shallow copy struct fields
+		// Deep copy the Data map
+		if r.Data != nil {
+			newRec.Data = make(map[string]interface{}, len(r.Data))
+			for k, v := range r.Data {
+				newRec.Data[k] = v
+			}
+		}
+		// Deep copy RawBytes
+		if r.RawBytes != nil {
+			newRec.RawBytes = make([]byte, len(r.RawBytes))
+			copy(newRec.RawBytes, r.RawBytes)
+		}
+		newBatch.Records[i] = newRec
+	}
 
-// Put resets the Batch and returns it to the pool.
-func (bp *BatchPool) Put(b *Batch) {
-	b.TableName = ""
-	b.Rows = b.Rows[:0]
-	bp.pool.Put(b)
+	copy(newBatch.Errors, b.Errors)
+	return newBatch
 }
