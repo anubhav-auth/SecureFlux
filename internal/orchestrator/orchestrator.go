@@ -11,7 +11,7 @@ import (
 	"github.com/anubhav-auth/synq/internal/dlq"
 	"github.com/anubhav-auth/synq/internal/pipeline"
 	"github.com/anubhav-auth/synq/internal/reporter"
-	"github.com/anubhav-auth/synq/internal/resolver"
+	"github.com/anubhav-auth/synq/internal/strategy"
 	"github.com/anubhav-auth/synq/internal/types"
 	"github.com/rs/zerolog/log"
 )
@@ -53,51 +53,84 @@ func Run(ctx context.Context, cfg *config.Config) error {
 	}
 	defer dlqWriter.Close()
 
-	// 3. Introspection & Dependency Building
+	// 3. Introspection & Resource Discovery
 	log.Info().Msg("Introspecting schema...")
-	// FIX: Use 'allTables' to avoid variable shadowing later
 	allTables, err := src.GetTables(ctx)
 	if err != nil {
 		exitCode = 5
 		return fmt.Errorf("failed to get tables: %w", err)
 	}
 
-	// FIX: Apply Table Filters (FR-S06)
-	// 'tables' is a NEW variable here
-	tables := filterTables(allTables, cfg.Tables)
-	if len(tables) == 0 {
+	// Apply Table Filters
+	tableNames := filterTables(allTables, cfg.Tables)
+	if len(tableNames) == 0 {
 		log.Warn().Msg("No tables matched the filter criteria.")
 		return nil
 	}
-	log.Info().Int("count", len(tables)).Msg("Tables selected for migration")
+	log.Info().Int("count", len(tableNames)).Msg("Tables selected for migration")
 
-	dependencies := make(map[string][]string)
-	for _, table := range tables {
-		fks, err := src.GetForeignKeys(ctx, table)
+	// 4. Build Resource and Dependency Lists (v2 Data Structures)
+	resources := make([]types.Resource, len(tableNames))
+	var dependencies []types.Dependency
+
+	for i, name := range tableNames {
+		resources[i] = types.Resource{Name: name, Type: "table"}
+
+		// Extract FKs to build dependency graph
+		fks, err := src.GetForeignKeys(ctx, name)
 		if err != nil {
-			return fmt.Errorf("failed to get FKs for table %s: %w", table, err)
+			return fmt.Errorf("failed to get FKs for table %s: %w", name, err)
 		}
-		var deps []string
 		for _, fk := range fks {
-			deps = append(deps, fk.RefTableName)
+			dependencies = append(dependencies, types.Dependency{
+				From: name,
+				To:   fk.RefTableName,
+				Type: "foreign_key",
+			})
 		}
-		dependencies[table] = deps
 	}
 
-	// 4. Resolve Order
-	migrationOrder, err := resolver.ResolveOrder(dependencies)
+	// 5. Select and Execute Strategy
+	stratName := cfg.Strategies.Dependency
+	var strat strategy.DependencyStrategy
+
+	switch stratName {
+	case "explicit":
+		strat = strategy.NewExplicitOrderStrategy(cfg.ResourceOrder)
+	case "auto", "":
+		// Auto-selection logic: If dependencies exist, use topological. Otherwise, alphabetical.
+		if len(dependencies) > 0 {
+			strat, _ = strategy.Get("topological")
+			log.Info().Msg("Auto-selected strategy: topological")
+		} else {
+			strat, _ = strategy.Get("alphabetical")
+			log.Info().Msg("Auto-selected strategy: alphabetical")
+		}
+	default:
+		var err error
+		strat, err = strategy.Get(stratName)
+		if err != nil {
+			return fmt.Errorf("invalid dependency strategy: %w", err)
+		}
+	}
+
+	// Validate and Resolve
+	if err := strat.Validate(resources, dependencies); err != nil {
+		return fmt.Errorf("strategy validation failed: %w", err)
+	}
+
+	migrationOrder, err := strat.Resolve(resources, dependencies)
 	if err != nil {
 		exitCode = 4
 		return fmt.Errorf("dependency resolution failed: %w", err)
 	}
-	log.Info().Interface("order", migrationOrder).Msg("Resolved migration order")
+	log.Info().Interface("order", migrationOrder).Str("strategy", strat.Name()).Msg("Resolved migration order")
 
-	// 5. Execute Pipeline
+	// 6. Execute Pipeline
 	batchPool := types.NewBatchPool()
 	transformer := pipeline.NewTransformer(cfg.Mappings, cfg.Workers)
 
 	for _, table := range migrationOrder {
-		// FIX: Reuse 'err' but declare 'totalRows'
 		totalRows, err := src.GetRowCount(ctx, table)
 		if err != nil {
 			log.Warn().Err(err).Str("table", table).Msg("Failed to get total row count; progress ETA disabled")
@@ -159,7 +192,7 @@ func Run(ctx context.Context, cfg *config.Config) error {
 		}()
 
 		// Wait for completion
-		err = <-errChan // FIX: Re-assign to existing 'err' var
+		err = <-errChan
 		close(done)
 
 		processed, failed := loader.GetStats()
