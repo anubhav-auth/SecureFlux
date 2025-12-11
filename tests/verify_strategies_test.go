@@ -1,3 +1,4 @@
+// tests/verify_strategies_test.go
 package tests
 
 import (
@@ -20,7 +21,7 @@ func TestStrategyIntegration(t *testing.T) {
 		// Force Alphabetical strategy
 		cfg := &config.Config{
 			SourceDSN:     SourceDSN,
-			DestDSN:       DestDSN,
+			DestDSN:       "mysql://" + DestDSN, // Add scheme
 			BatchSize:     100,
 			Workers:       1,
 			AllowInsecure: true,
@@ -29,7 +30,6 @@ func TestStrategyIntegration(t *testing.T) {
 			Strategies: config.StrategiesConfig{
 				Dependency: "alphabetical",
 			},
-			// Filter to just our test tables for clarity
 			Tables: config.TableFilter{Include: []string{"users", "orders"}},
 		}
 
@@ -37,24 +37,21 @@ func TestStrategyIntegration(t *testing.T) {
 		// 'orders' depends on 'users'. 
 		// Expectation: 'orders' insert fails (missing FK), 'users' insert succeeds.
 		err := orchestrator.Run(ctx, cfg)
-		// We expect errors because alphabetical is the WRONG order for these dependencies.
 		if err != nil {
 			require.NotContains(t, err.Error(), "panic")
 		}
 	})
 
 	t.Run("Explicit Strategy", func(t *testing.T) {
-		resetDatabases(t) // Clean start
+		resetDatabases(t) 
 
-		// users -> orders. 
-		// Explicitly requesting: users, then orders (Valid)
 		cfg := &config.Config{
 			SourceDSN:      SourceDSN,
-			DestDSN:        DestDSN,
+			DestDSN:        "mysql://" + DestDSN, // Add scheme
 			BatchSize:      100,
 			Workers:       1,
 			AllowInsecure:  true,
-			ErrorThreshold: 0.1, // FIX: Allow for the known duplicate row inserted by resetDatabases
+			ErrorThreshold: 0.1, 
 			DLQPath:        "test_strategy_explicit_valid_dlq.jsonl",
 			OutputPath:     "test_strategy_explicit_valid_report.json",
 			Strategies: config.StrategiesConfig{
@@ -69,13 +66,11 @@ func TestStrategyIntegration(t *testing.T) {
 	})
 
 	t.Run("Explicit Strategy Invalid Order", func(t *testing.T) {
-		resetDatabases(t) // Clean start
+		resetDatabases(t) 
 
-		// Explicitly requesting: orders, then users.
-		// This violates FK constraints.
 		cfg := &config.Config{
 			SourceDSN:     SourceDSN,
-			DestDSN:       DestDSN,
+			DestDSN:       "mysql://" + DestDSN, // Add scheme
 			BatchSize:     100,
 			Workers:       1,
 			AllowInsecure: true,
@@ -88,8 +83,6 @@ func TestStrategyIntegration(t *testing.T) {
 			Tables:        config.TableFilter{Include: []string{"users", "orders"}},
 		}
 
-		// We expect the Run to fail because the threshold (0%) will be exceeded 
-		// when 'orders' fail due to missing 'users'.
 		err := orchestrator.Run(ctx, cfg)
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "threshold exceeded")
