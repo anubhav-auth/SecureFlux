@@ -1,3 +1,4 @@
+// internal/adapter/registry.go
 package adapter
 
 import (
@@ -80,7 +81,7 @@ func updateInfo(scheme, name, role string) {
 }
 
 // GetSource instantiates a source adapter based on the DSN scheme.
-func GetSource(dsn string) (SourceAdapter, error) {
+func GetSource(dsn string, options map[string]string) (SourceAdapter, error) {
 	scheme, err := ParseScheme(dsn)
 	if err != nil {
 		return nil, err
@@ -97,14 +98,18 @@ func GetSource(dsn string) (SourceAdapter, error) {
 	// Create generic config object
 	cfg := AdapterConfig{
 		DSN:     dsn,
-		Options: make(map[string]string),
+		Options: options,
 	}
+    
+    if cfg.Options == nil {
+        cfg.Options = make(map[string]string)
+    }
 
 	return factory(cfg)
 }
 
 // GetDestination instantiates a destination adapter based on the DSN scheme.
-func GetDestination(dsn string) (DestinationAdapter, error) {
+func GetDestination(dsn string, options map[string]string) (DestinationAdapter, error) {
 	scheme, err := ParseScheme(dsn)
 	if err != nil {
 		return nil, err
@@ -120,8 +125,12 @@ func GetDestination(dsn string) (DestinationAdapter, error) {
 
 	cfg := AdapterConfig{
 		DSN:     dsn,
-		Options: make(map[string]string),
+		Options: options,
 	}
+    
+    if cfg.Options == nil {
+        cfg.Options = make(map[string]string)
+    }
 
 	return factory(cfg)
 }
@@ -145,9 +154,6 @@ func ParseScheme(dsn string) (string, error) {
 	if len(parts) == 2 {
 		return parts[0], nil
 	}
-	
-	// Note: For v1 compatibility (e.g., standard MySQL DSNs like "user:pass@tcp(...)"), 
-	// specific adapters might need custom sniffing, but v2 mandates strict schemes 
-	// or explicit adapter selection flags.
+	// Fallback/Validation logic can go here
 	return "", fmt.Errorf("invalid DSN format: missing scheme (://)")
 }
