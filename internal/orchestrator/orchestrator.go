@@ -31,7 +31,8 @@ func Run(ctx context.Context, cfg *config.Config) error {
 	}()
 
 	// 1. Initialize Adapters
-	src := adapter.NewPostgresAdapter()
+	[cite_start]// FIX 2 APPLIED: Pass AllowInsecure flag to the Source Adapter [cite: 100, 136]
+	src := adapter.NewPostgresAdapter(cfg.AllowInsecure)
 	if err := src.Open(ctx, cfg.SourceDSN); err != nil {
 		exitCode = 2
 		return fmt.Errorf("failed to open source: %w", err)
@@ -83,8 +84,8 @@ func Run(ctx context.Context, cfg *config.Config) error {
 
 	// 5. Execute Pipeline
 	batchPool := types.NewBatchPool()
-	
-	// FIX APPLIED: Pass worker count to Transformer
+
+	[cite_start]// FIX 1 APPLIED: Pass worker count to Transformer [cite: 130]
 	transformer := pipeline.NewTransformer(cfg.Mappings, cfg.Workers)
 
 	for _, table := range migrationOrder {
@@ -101,14 +102,14 @@ func Run(ctx context.Context, cfg *config.Config) error {
 		// Observability: Progress Monitor
 		done := make(chan struct{})
 		tableStart := time.Now()
-		
+
 		go func() {
 			if cfg.Quiet {
 				return
 			}
 			ticker := time.NewTicker(1 * time.Second)
 			defer ticker.Stop()
-			
+
 			for {
 				select {
 				case <-ticker.C:
@@ -149,7 +150,7 @@ func Run(ctx context.Context, cfg *config.Config) error {
 			exitCode = 3
 			return fmt.Errorf("migration failed for table %s: %w", table, err)
 		}
-		
+
 		log.Info().
 			Str("table", table).
 			Int64("written", processed).
