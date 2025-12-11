@@ -23,6 +23,12 @@ type TableFilter struct {
 	Exclude []string `mapstructure:"exclude"`
 }
 
+// StrategiesConfig defines v2 strategy selections
+type StrategiesConfig struct {
+	Dependency  string `mapstructure:"dependency"`   // topological, alphabetical, explicit, none
+	TypeMapping string `mapstructure:"type_mapping"` // auto, strict, permissive
+}
+
 type Config struct {
 	SourceDSN      string         `mapstructure:"source"`
 	DestDSN        string         `mapstructure:"dest"`
@@ -37,8 +43,11 @@ type Config struct {
 	LogLevel   string `mapstructure:"log_level"`
     AllowInsecure bool `mapstructure:"allow_insecure"`
 	
-    // FIX: Add Table Filtering
 	Tables TableFilter `mapstructure:"tables"`
+
+    // v2 Configuration
+    Strategies    StrategiesConfig `mapstructure:"strategies"`
+    ResourceOrder []string         `mapstructure:"resource_order"`
 }
 
 func LoadConfig(cfgFile string) (*Config, error) {
@@ -50,6 +59,10 @@ func LoadConfig(cfgFile string) (*Config, error) {
 	viper.SetDefault("quiet", false)
 	viper.SetDefault("log_level", "info")
     viper.SetDefault("allow_insecure", false)
+    
+    // v2 Defaults
+    viper.SetDefault("strategies.dependency", "auto")
+    viper.SetDefault("strategies.type_mapping", "auto")
 
 	if cfgFile != "" {
 		viper.SetConfigFile(cfgFile)
