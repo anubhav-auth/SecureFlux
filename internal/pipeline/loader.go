@@ -55,7 +55,7 @@ func (l *Loader) Start(ctx context.Context, input <-chan *types.GenericBatch) <-
 			}
 
 			if l.checkThreshold() {
-				errCh <- fmt.Errorf("error threshold exceeded: %d failed / %d total", l.failedRows.Load(), l.totalRows.Load())
+				errCh <- fmt.Errorf("error threshold exceeded: %d failed / %d processed", l.failedRows.Load(), l.totalRows.Load()+l.failedRows.Load())
 				return
 			}
 
@@ -101,11 +101,14 @@ func (l *Loader) processFallback(ctx context.Context, batch *types.GenericBatch)
 }
 
 func (l *Loader) checkThreshold() bool {
-	total := l.totalRows.Load()
+	success := l.totalRows.Load()
 	failed := l.failedRows.Load()
+	total := success + failed
+	
 	if total == 0 {
 		return false
 	}
+	
 	rate := float64(failed) / float64(total)
 	return rate > l.errorLimit
 }
