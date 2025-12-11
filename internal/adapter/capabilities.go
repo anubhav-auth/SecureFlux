@@ -19,3 +19,53 @@ type DestinationCapabilities struct {
 	SupportsSchemaCreation bool // True if adapter can create tables/collections
 	SupportsIdempotent     bool // True if re-running a batch is safe without cleanup
 }
+
+// CompatibilityReport summarizes the handshake between source and destination.
+type CompatibilityReport struct {
+	Compatible        bool
+	Warnings          []string
+	Errors            []string
+	SuggestedStrategy string
+}
+
+// CapabilityMatcher encapsulates logic for checking adapter compatibility.
+type CapabilityMatcher struct{}
+
+// MatchCapabilities analyzes source and destination capabilities to generate a report.
+func (m *CapabilityMatcher) MatchCapabilities(src SourceCapabilities, dest DestinationCapabilities) CompatibilityReport {
+	report := CompatibilityReport{
+		Compatible: true,
+		Warnings:   make([]string, 0),
+		Errors:     make([]string, 0),
+	}
+
+	// 1. Dependency Strategy Suggestion
+	if src.HasDependencies {
+		report.SuggestedStrategy = "topological"
+	} else {
+		report.SuggestedStrategy = "alphabetical" // Default for NoSQL/Files
+	}
+
+	// 2. Schema Check
+	if dest.RequiresSchema && !src.HasSchema {
+		// Schema-less to Schema-full (e.g., MongoDB -> MySQL) requires explicit mapping or pre-created tables
+		report.Warnings = append(report.Warnings, "Destination requires schema but source is schema-less. Ensure tables exist or mappings are exhaustive.")
+	}
+
+	// 3. Transaction Safety
+	if !dest.SupportsTransactions {
+		report.Warnings = append(report.Warnings, "Destination does not support transactions. Batch failures may result in partial data writes.")
+	}
+
+	return report
+}
+
+// RequiresDependencyResolution determines if complex sorting is needed.
+func (m *CapabilityMatcher) RequiresDependencyResolution(src SourceCapabilities) bool {
+	return src.HasDependencies
+}
+
+// SupportsTransactionalWrites checks if the destination can handle safe batch writes.
+func (m *CapabilityMatcher) SupportsTransactionalWrites(dest DestinationCapabilities) bool {
+	return dest.SupportsTransactions
+}
