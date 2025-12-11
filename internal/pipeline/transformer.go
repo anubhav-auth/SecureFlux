@@ -3,50 +3,75 @@ package pipeline
 import (
 	"context"
 	"strings"
+	"sync"
 
 	"github.com/anubhav-auth/synq/internal/config"
 	"github.com/anubhav-auth/synq/internal/types"
 )
 
 type Transformer struct {
-	mappings map[string][]config.Transformation // Map table name to rules for O(1) lookup
+	mappings map[string][]config.Transformation
+	workers  int
 }
 
-func NewTransformer(mappings []config.TableMapping) *Transformer {
-	// optimize lookup: convert slice to map
+func NewTransformer(mappings []config.TableMapping, workers int) *Transformer {
 	rules := make(map[string][]config.Transformation)
 	for _, m := range mappings {
 		rules[m.Table] = m.Transformations
 	}
+	
+	// Ensure at least one worker
+	if workers < 1 {
+		workers = 1
+	}
+
 	return &Transformer{
 		mappings: rules,
+		workers:  workers,
 	}
 }
 
 func (t *Transformer) Start(ctx context.Context, input <-chan *types.Batch) <-chan *types.Batch {
 	out := make(chan *types.Batch)
+	var wg sync.WaitGroup
 
+	// Launch worker pool
+	for i := 0; i < t.workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for batch := range input {
+				// Pass through error batches immediately
+				if batch.Error != nil {
+					select {
+					case out <- batch:
+					case <-ctx.Done():
+						return
+					}
+					continue
+				}
+
+				// Apply transformations if rules exist for this table
+				// Note: map reads are concurrent-safe, writes are not.
+				// Since we only read t.mappings, this is safe.
+				// Batch modification happens on unique batch instances owned by this worker.
+				if rules, ok := t.mappings[batch.TableName]; ok {
+					t.applyTransformations(batch, rules)
+				}
+
+				select {
+				case out <- batch:
+				case <-ctx.Done():
+					return
+				}
+			}
+		}()
+	}
+
+	// Monitor routine to close output channel when all workers finish
 	go func() {
-		defer close(out)
-
-		for batch := range input {
-			// Pass through error batches immediately
-			if batch.Error != nil {
-				out <- batch
-				continue
-			}
-
-			// Apply transformations if rules exist for this table
-			if rules, ok := t.mappings[batch.TableName]; ok {
-				t.applyTransformations(batch, rules)
-			}
-
-			select {
-			case out <- batch:
-			case <-ctx.Done():
-				return
-			}
-		}
+		wg.Wait()
+		close(out)
 	}()
 
 	return out
