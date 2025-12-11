@@ -140,76 +140,17 @@ Synq is designed for transparency.
 
 ```
 
-🏆 Performance Benchmarks
--------------------------
+## 🏆 Performance Benchmarks
 
 Synq has been battle-tested with large datasets.
 
-|
+| **Metric**       | **Result**            | **Hardware / Notes**        |
+|------------------|------------------------|------------------------------|
+| **Throughput**   | 48,000+ rows/sec       | MacBook Air M2               |
+| **Dataset Size** | 1 Million Rows         | PostgreSQL Source            |
+| **Duration**     | ~21 Seconds            | Dockerized Environment       |
+| **Memory Usage** | < 200MB                | Constant usage (streaming)   |
 
-Metric
-
- |
-
-Result
-
- |
-
-Hardware
-
- |
-|
-
-**Throughput**
-
- |
-
-**48,000+ rows/sec**
-
- |
-
-MacBook Air M2
-
- |
-|
-
-**Dataset Size**
-
- |
-
-1 Million Rows
-
- |
-
-PostgreSQL Source
-
- |
-|
-
-**Duration**
-
- |
-
-~21 Seconds
-
- |
-
-Dockerized Environment
-
- |
-|
-
-**Memory Usage**
-
- |
-
-< 200MB
-
- |
-
-Constant usage (streaming)
-
- |
 
 👨‍💻 Development
 -----------------
