@@ -83,7 +83,6 @@ func (l *Loader) processFallback(ctx context.Context, batch *types.Batch) error 
 	}
 
 	for _, row := range batch.Rows {
-		l.totalRows.Add(1)
 		singleBatch.Rows[0] = row
 
 		// Try insert single row
@@ -93,6 +92,9 @@ func (l *Loader) processFallback(ctx context.Context, batch *types.Batch) error 
 			if dlqErr := l.dlq.Write(batch.TableName, row, err); dlqErr != nil {
 				fmt.Printf("Warning: Failed to write to DLQ: %v\n", dlqErr)
 			}
+		} else {
+			// Only increment success if it actually worked!
+			l.totalRows.Add(1)
 		}
 	}
 	return nil
