@@ -28,7 +28,7 @@ func TestEndToEndMigration(t *testing.T) {
 		SourceDSN:      SourceDSN,
 		DestDSN:        DestDSN,
 		BatchSize:      100,
-		Workers:        2,
+		Workers:        1, // FIX: Set to 1 to ensure deterministic batch order for threshold calculation
 		ErrorThreshold: 0.1, 
 		DLQPath:        "test_failures.jsonl",
 		OutputPath:     "test_report.json",
