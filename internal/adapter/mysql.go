@@ -207,3 +207,15 @@ func (m *MySQLAdapter) InsertBatch(ctx context.Context, batch *types.Batch) erro
 
 	return tx.Commit()
 }
+
+func (m *MySQLAdapter) GetRowCount(ctx context.Context, tableName string) (int64, error) {
+    // Use backticks for MySQL identifiers
+    query := fmt.Sprintf("SELECT COUNT(*) FROM `%s`", tableName)
+    
+    var count int64
+    err := m.db.QueryRowContext(ctx, query).Scan(&count)
+    if err != nil {
+        return 0, fmt.Errorf("failed to get row count for table %s: %w", tableName, err)
+    }
+    return count, nil
+}
