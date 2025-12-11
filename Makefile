@@ -6,10 +6,15 @@ build:
 	@echo "Building..."
 	go build -o bin/$(BINARY_NAME) ./cmd/synq
 
-# Run tests
-test:
-	@echo "Running tests..."
+# Run unit tests
+test-unit:
+	@echo "Running unit tests..."
 	go test ./... -v
+
+# Run tests
+test-integration:
+	@echo "Running integration tests..."
+	go test ./tests -v
 
 # Clean build artifacts
 clean:
