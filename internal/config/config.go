@@ -32,6 +32,9 @@ type Config struct {
 	OutputPath string `mapstructure:"output"`
 	Quiet      bool   `mapstructure:"quiet"`
 	LogLevel   string `mapstructure:"log_level"`
+
+    // FIX 2: Security Field
+    AllowInsecure bool `mapstructure:"allow_insecure"`
 }
 
 func LoadConfig(cfgFile string) (*Config, error) {
@@ -43,6 +46,8 @@ func LoadConfig(cfgFile string) (*Config, error) {
 	viper.SetDefault("output", "migration_report.json")
 	viper.SetDefault("quiet", false)
 	viper.SetDefault("log_level", "info")
+    // Secure by default
+    viper.SetDefault("allow_insecure", false) 
 
 	// 2. Load from Config File (if provided)
 	if cfgFile != "" {
@@ -51,11 +56,10 @@ func LoadConfig(cfgFile string) (*Config, error) {
 			return nil, err
 		}
 	} else {
-		// Search for "flux_config.yaml" in current directory
 		viper.AddConfigPath(".")
 		viper.SetConfigName("flux_config")
 		viper.SetConfigType("yaml")
-		_ = viper.ReadInConfig() // Ignore error if default file not found
+		_ = viper.ReadInConfig() 
 	}
 
 	// 3. Environment Variables
@@ -63,7 +67,6 @@ func LoadConfig(cfgFile string) (*Config, error) {
 	viper.SetEnvKeyReplacer(strings.NewReplacer(".", "_", "-", "_"))
 	viper.AutomaticEnv()
 
-	// 4. Bind specific env vars
 	_ = viper.BindEnv("source", "SYNQ_SOURCE_DSN")
 	_ = viper.BindEnv("dest", "SYNQ_DEST_DSN")
 
