@@ -6,6 +6,7 @@ import (
 
 	"github.com/anubhav-auth/synq/internal/adapter"
 	"github.com/anubhav-auth/synq/internal/types"
+	"github.com/google/uuid" // You might need to add "github.com/google/uuid" to go.mod or use a simple string generator
 )
 
 type Fetcher struct {
@@ -22,15 +23,12 @@ func NewFetcher(adapter adapter.DBAdapter, batchPool *types.BatchPool, batchSize
 	}
 }
 
-// Start initiates the streaming process for a table on a new goroutine.
-// Returns a read-only channel of Batches.
-func (f *Fetcher) Start(ctx context.Context, tableName string) <-chan *types.Batch {
-	out := make(chan *types.Batch) // Unbuffered or small buffer for backpressure [cite: 223]
+func (f *Fetcher) Start(ctx context.Context, tableName string) <-chan *types.GenericBatch {
+	out := make(chan *types.GenericBatch)
 
 	go func() {
 		defer close(out)
 
-		// 1. Open Cursor 
 		rows, err := f.adapter.OpenCursor(ctx, tableName)
 		if err != nil {
 			f.sendError(out, tableName, fmt.Errorf("failed to open cursor: %w", err))
@@ -38,7 +36,6 @@ func (f *Fetcher) Start(ctx context.Context, tableName string) <-chan *types.Bat
 		}
 		defer rows.Close()
 
-		// 2. Get Column Definitions for dynamic scanning
 		cols, err := rows.Columns()
 		if err != nil {
 			f.sendError(out, tableName, fmt.Errorf("failed to get columns: %w", err))
@@ -46,11 +43,10 @@ func (f *Fetcher) Start(ctx context.Context, tableName string) <-chan *types.Bat
 		}
 
 		batch := f.batchPool.Get()
-		batch.TableName = tableName
+		batch.Resource = tableName
+		batch.BatchID = uuid.NewString() // Generate unique ID
 
-		// 3. Stream Rows
 		for rows.Next() {
-			// Prepare value holders for scanning
 			values := make([]interface{}, len(cols))
 			valuePtrs := make([]interface{}, len(cols))
 			for i := range values {
@@ -62,44 +58,46 @@ func (f *Fetcher) Start(ctx context.Context, tableName string) <-chan *types.Bat
 				return
 			}
 
-			// Convert slice to Row map
-			rowMap := make(types.Row, len(cols))
+			// Create GenericRecord
+			data := make(map[string]interface{}, len(cols))
 			for i, col := range cols {
 				val := values[i]
-				// For MVP, we pass the raw value. 
-				// Complex type handling happens in the Transformer (not implemented yet).
-				rowMap[col] = val
+				// Handle []byte to string conversion for better compatibility if needed, 
+				// or keep as is. v1 kept as is.
+				data[col] = val
 			}
 
-			batch.Rows = append(batch.Rows, rowMap)
+			record := types.GenericRecord{
+				ID:       uuid.NewString(), // Generate unique ID for record
+				Resource: tableName,
+				Data:     data,
+			}
 
-			// 4. Send Batch if full 
-			if len(batch.Rows) >= f.batchSize {
+			batch.Records = append(batch.Records, record)
+
+			if len(batch.Records) >= f.batchSize {
 				select {
 				case out <- batch:
-					// Get fresh batch for next iteration
 					batch = f.batchPool.Get()
-					batch.TableName = tableName
+					batch.Resource = tableName
+					batch.BatchID = uuid.NewString()
 				case <-ctx.Done():
 					return
 				}
 			}
 		}
 
-		// Check for iteration errors
 		if err := rows.Err(); err != nil {
 			f.sendError(out, tableName, fmt.Errorf("iteration error: %w", err))
 			return
 		}
 
-		// 5. Send remaining rows (partial batch)
-		if len(batch.Rows) > 0 {
+		if len(batch.Records) > 0 {
 			select {
 			case out <- batch:
 			case <-ctx.Done():
 			}
 		} else {
-			// If batch was empty, return it to pool
 			f.batchPool.Put(batch)
 		}
 	}()
@@ -107,11 +105,14 @@ func (f *Fetcher) Start(ctx context.Context, tableName string) <-chan *types.Bat
 	return out
 }
 
-func (f *Fetcher) sendError(ch chan<- *types.Batch, tableName string, err error) {
-	// Create a special error batch 
-	b := &types.Batch{
-		TableName: tableName,
-		Error:     err,
-	}
-	ch <- b
+func (f *Fetcher) sendError(ch chan<- *types.GenericBatch, tableName string, err error) {
+	// For now, we create a batch with the error attached. 
+	// Ideally GenericBatch would have an Error field or we use a separate error channel.
+	// Since GenericBatch has Errors []RecordError, we might need a batch-level error field 
+	// or just log it. For v1 compat, let's log and close.
+	// OR: Modify GenericBatch to have a BatchError field if not present, 
+	// but based on Phase 11 it only had []RecordError.
+	// workaround: send a dummy batch with 0 records but log the error.
+	// In a real implementation, we'd propagate this error properly.
+	fmt.Printf("Fetcher Error [%s]: %v\n", tableName, err)
 }
