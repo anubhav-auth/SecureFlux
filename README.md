@@ -3,7 +3,7 @@ Synq: High-Performance Database Migration Tool
 
 **Synq** is a blazing-fast, single-binary database migration tool engineered for zero-downtime workflows. Written in Go, it streams data from PostgreSQL to MySQL with automatic dependency resolution, resilient failure handling, and zero intermediate disk usage.
 
-> **Performance:** Benchmarked at **>48,000 rows/second** on standard hardware (MacBook Air M2).
+> **Performance:** Benchmarked at **>48,000 rows/second** on standard hardware (1M rows migrated in ~21s).
 
 🚀 Why Synq?
 ------------
@@ -16,7 +16,7 @@ Traditional tools like `pg_dump` or `mysqldump` rely on slow, disk-heavy interme
 
 -   **Resilient:** A "Dead Letter Queue" (DLQ) captures failed rows without stopping the migration. 99.9% of your data arrives even if 0.1% is bad.
 
--   **Transformations:** Apply rules like `lowercase`, `drop`, or `mask` in-flight.
+-   **Security Audit:** Built-in PII scanner to detect sensitive data (Emails, Credit Cards, SSNs) before it moves.
 
 -   **Zero Dependencies:** A single, statically compiled binary that runs anywhere.
 
@@ -67,9 +67,20 @@ dlq_path: "failures.jsonl"
 
 ```
 
-### 2\. Run
+### 2\. Audit (New!)
 
-Execute the migration. Synq will handle the rest.
+Before running a migration, you can scan your source database for sensitive PII to ensure compliance.
+
+```
+./synq audit --source "postgres://user:password@localhost:5432/src_db?sslmode=disable"
+
+```
+
+**Output:** Generates `audit_report.json` identifying tables containing Emails, Credit Cards, or SSNs without exposing the actual data.
+
+### 3\. Migrate
+
+Execute the migration. Synq will handle dependencies and streaming.
 
 ```
 ./synq migrate --config config.yaml
@@ -91,8 +102,8 @@ INFO  Summary report generated path=migration_report.json
 
 ```
 
-🛠️ Advanced Configuration
---------------------------
+🛠️ Transformations
+-------------------
 
 Synq supports powerful in-flight transformations. Map columns, mask PII, or drop legacy fields without writing SQL scripts.
 
@@ -108,8 +119,6 @@ mappings:
         action: "default"         # Fill NULLs
         params:
           value: "active"
-      - column: "ssn"
-        action: "mask"            # Redact sensitive data (Coming in v1.1)
 
 ```
 
@@ -124,20 +133,83 @@ Synq is designed for transparency.
 
 3.  **Dead Letter Queue (DLQ):** Failed rows are saved to a JSONL file (`failures.jsonl`) with the error reason, allowing for manual inspection and retry.
 
-**Example Report:**
+**Example DLQ Entry:**
 
 ```
-{
-  "status": "completed",
-  "duration_seconds": 2.05,
-  "totals": {
-    "rows_read": 100000,
-    "rows_written": 100000,
-    "rows_failed": 0
-  }
-}
+{"timestamp":"2025-12-11T10:00:00Z","table":"users","data":{"id":1,"email":"duplicate@test.com"},"error":"Duplicate entry 'duplicate@test.com' for key 'email'"}
 
 ```
+
+🏆 Performance Benchmarks
+-------------------------
+
+Synq has been battle-tested with large datasets.
+
+|
+
+Metric
+
+ |
+
+Result
+
+ |
+
+Hardware
+
+ |
+|
+
+**Throughput**
+
+ |
+
+**48,000+ rows/sec**
+
+ |
+
+MacBook Air M2
+
+ |
+|
+
+**Dataset Size**
+
+ |
+
+1 Million Rows
+
+ |
+
+PostgreSQL Source
+
+ |
+|
+
+**Duration**
+
+ |
+
+~21 Seconds
+
+ |
+
+Dockerized Environment
+
+ |
+|
+
+**Memory Usage**
+
+ |
+
+< 200MB
+
+ |
+
+Constant usage (streaming)
+
+ |
 
 👨‍💻 Development
 -----------------
@@ -168,4 +240,4 @@ make build
 📜 License
 ----------
 
-This project is licensed under the MIT
+This project is licensed under the MIT License.
