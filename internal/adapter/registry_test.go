@@ -1,3 +1,4 @@
+// internal/adapter/registry_test.go
 package adapter
 
 import (
@@ -41,19 +42,19 @@ func TestRegistry_RegistrationAndRetrieval(t *testing.T) {
 	})
 
 	// 2. Test GetSource
-	src, err := GetSource("mock-src://localhost:1234")
+	src, err := GetSource("mock-src://localhost:1234", nil)
 	assert.NoError(t, err)
 	assert.NotNil(t, src)
 	assert.IsType(t, &MockSource{}, src)
 
 	// 3. Test GetDestination
-	dest, err := GetDestination("mock-dest://user:pass@host/db")
+	dest, err := GetDestination("mock-dest://user:pass@host/db", nil)
 	assert.NoError(t, err)
 	assert.NotNil(t, dest)
 	assert.IsType(t, &MockDest{}, dest)
 
 	// 4. Test Unknown Scheme
-	_, err = GetSource("unknown://foo")
+	_, err = GetSource("unknown://foo", nil)
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "no source adapter found")
 }
