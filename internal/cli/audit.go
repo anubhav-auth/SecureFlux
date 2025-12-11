@@ -26,7 +26,8 @@ var auditCmd = &cobra.Command{
 		// Initialize Adapter (Only Postgres for v1 MVP, or generic detection)
 		// Since v1 focused on Postgres source, we default to that, 
 		// but we could inspect the DSN scheme if we wanted to be fancy.
-		src := adapter.NewPostgresAdapter()
+		// FIX: Pass allow_insecure flag value
+		src := adapter.NewPostgresAdapter(viper.GetBool("allow_insecure"))
 		if err := src.Open(context.Background(), sourceDSN); err != nil {
 			log.Fatal().Err(err).Msg("Failed to connect to source")
 		}
@@ -51,6 +52,8 @@ var auditCmd = &cobra.Command{
 func init() {
 	rootCmd.AddCommand(auditCmd)
 	auditCmd.Flags().String("source", "", "Source database DSN")
+	// FIX: Add allow-insecure flag
+	auditCmd.Flags().Bool("allow-insecure", false, "Allow non-TLS database connections")
 }
 
 // Helper to reuse the redaction logic (duplicated for now, usually goes in a utils pkg)
