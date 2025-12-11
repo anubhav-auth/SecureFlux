@@ -38,8 +38,10 @@ type DBAdapter interface {
 	GetTables(ctx context.Context) ([]string, error)
 	GetColumns(ctx context.Context, tableName string) ([]Column, error)
 	GetForeignKeys(ctx context.Context, tableName string) ([]ForeignKey, error)
+    // FIX 3: New method for ETA calculation
+    GetRowCount(ctx context.Context, tableName string) (int64, error)
 
-	// Data Streaming [cite: 215]
+	// Data Streaming
 	// OpenCursor returns an iterator to stream rows efficiently
 	OpenCursor(ctx context.Context, tableName string) (RowIterator, error)
 	// Data Loading
