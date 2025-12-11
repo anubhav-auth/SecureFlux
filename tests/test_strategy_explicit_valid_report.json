@@ -1,0 +1,32 @@
+{
+  "status": "completed_with_warnings",
+  "started_at": "2025-12-11T21:48:06.753517759+05:30",
+  "completed_at": "2025-12-11T21:48:06.861922415+05:30",
+  "duration_seconds": 0.108404626,
+  "source": "[REDACTED]",
+  "destination": "[REDACTED]",
+  "tables": [
+    {
+      "name": "users",
+      "rows_read": 102,
+      "rows_written": 101,
+      "rows_failed": 1,
+      "duration_seconds": 0.025094076
+    },
+    {
+      "name": "orders",
+      "rows_read": 50,
+      "rows_written": 50,
+      "rows_failed": 0,
+      "duration_seconds": 0.009142485
+    }
+  ],
+  "totals": {
+    "rows_read": 152,
+    "rows_written": 151,
+    "rows_failed": 1,
+    "failure_rate": 0.006578947368421052
+  },
+  "dlq_file": "test_strategy_explicit_valid_dlq.jsonl",
+  "exit_code": 0
+}
