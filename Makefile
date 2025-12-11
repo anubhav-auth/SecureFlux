@@ -11,7 +11,7 @@ test-unit:
 	@echo "Running unit tests..."
 	go test ./... -v
 
-# Run tests
+# Run integration tests
 test-integration:
 	@echo "Running integration tests..."
 	go test ./tests -v
