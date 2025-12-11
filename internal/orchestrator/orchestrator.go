@@ -84,7 +84,8 @@ func Run(ctx context.Context, cfg *config.Config) error {
 	// 5. Execute Pipeline
 	batchPool := types.NewBatchPool()
 	
-	transformer := pipeline.NewTransformer(cfg.Mappings)
+	// FIX APPLIED: Pass worker count to Transformer
+	transformer := pipeline.NewTransformer(cfg.Mappings, cfg.Workers)
 
 	for _, table := range migrationOrder {
 		log.Info().Str("table", table).Msg("Starting table migration")

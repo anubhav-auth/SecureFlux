@@ -22,7 +22,8 @@ func TestTransformer_Integration(t *testing.T) {
 		},
 	}
 
-	transformer := NewTransformer(mappings)
+	// FIX APPLIED: Added worker count "1" to match new signature
+	transformer := NewTransformer(mappings, 1)
 
 	// 2. Setup Test Data
 	// Row 1: Needs all transformations
