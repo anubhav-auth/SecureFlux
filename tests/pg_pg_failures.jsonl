@@ -1,0 +1,2 @@
+{"timestamp":"2025-12-12T23:00:58+05:30","table":"integration_dest_test","data":{"id":3,"score":100,"username":"alice"},"error":"ERROR: relation \"integration_dest_test\" does not exist (SQLSTATE 42P01)"}
+{"timestamp":"2025-12-12T23:00:58+05:30","table":"integration_dest_test","data":{"id":4,"score":95,"username":"bob"},"error":"ERROR: relation \"integration_dest_test\" does not exist (SQLSTATE 42P01)"}
