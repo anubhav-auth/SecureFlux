@@ -9,7 +9,7 @@ import (
 // AutoStrategy applies overrides if present, otherwise attempts best-effort mapping.
 type AutoStrategy struct{
 	mu        sync.RWMutex
-	overrides map[string]string // key format: "sourceSys|targetSys|sourceType" -> targetType
+	overrides map[string]string 
 }
 
 func NewAutoStrategy() *AutoStrategy {
@@ -69,6 +69,12 @@ func mapTypeSystems(sType, sSys, tSys string, strict bool) (string, error) {
 	switch key {
 	case "postgres->mysql": return mapPostgresToMySQL(sType)
 	case "mysql->postgres": return mapMySQLToPostgres(sType)
+	// SQLite Mappings
+	case "sqlite->postgres": return mapSQLiteToPostgres(sType)
+	case "sqlite->mysql": return mapSQLiteToMySQL(sType)
+	case "postgres->sqlite": return mapStandardToSQLite(sType)
+	case "mysql->sqlite": return mapStandardToSQLite(sType)
+	case "sqlite->sqlite": return sType, nil // Identity
 	default: return sType, nil
 	}
 }
@@ -78,6 +84,9 @@ func convertValueSystems(val any, sType, sSys, tSys string, strict bool) (any, e
 	switch key {
 	case "postgres->mysql": return convertPostgresToMySQL(val, sType)
 	case "mysql->postgres": return convertMySQLToPostgres(val, sType)
+	// SQLite conversions
+	case "sqlite->postgres", "sqlite->mysql": return convertSQLiteValue(val, tSys)
+	case "postgres->sqlite", "mysql->sqlite": return val, nil // SQLite is flexible
 	default: return val, nil
 	}
 }
