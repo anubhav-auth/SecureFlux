@@ -8,6 +8,7 @@ import (
 
 	"github.com/anubhav-auth/synq/internal/adapter"
 	"github.com/anubhav-auth/synq/internal/types"
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/rs/zerolog/log"
 )
@@ -110,7 +111,6 @@ func (p *PostgresSource) DiscoverResources(ctx context.Context) ([]types.Resourc
 }
 
 func (p *PostgresSource) GetResourceSchema(ctx context.Context, resource string) (*types.Schema, error) {
-	// FIX: Qualified 'c.column_name' to resolve ambiguity with subquery 'pk'
 	query := `
 		SELECT c.column_name, c.data_type, c.is_nullable, 
 		       CASE WHEN c.ordinal_position = pk.idx THEN 'YES' ELSE 'NO' END as is_pk
@@ -249,7 +249,27 @@ func (p *PostgresSource) StreamBatches(ctx context.Context, resource string, bat
 
 				data := make(map[string]interface{}, len(cols))
 				for i, col := range cols {
-					data[col] = values[i]
+					val := values[i]
+
+					// ---------------------------------------------------------
+					// ROBUSTNESS FIX: Normalize Postgres Types
+					// ---------------------------------------------------------
+					// Postgres OID 2950 = UUID
+					// pgx often returns this as [16]uint8. We must convert to string
+					// so downstream JSON/MySQL adapters can handle it.
+					if fds[i].DataTypeOID == 2950 {
+						if b, ok := val.([16]uint8); ok {
+							// Convert raw bytes to UUID string
+							val = uuid.UUID(b).String()
+						} else if bSlice, ok := val.([]byte); ok && len(bSlice) == 16 {
+							// Handle dynamic slice case
+							var bArr [16]byte
+							copy(bArr[:], bSlice)
+							val = uuid.UUID(bArr).String()
+						}
+					}
+
+					data[col] = val
 				}
 
 				batch.Records = append(batch.Records, types.GenericRecord{
