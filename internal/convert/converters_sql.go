@@ -1,0 +1,139 @@
+// internal/convert/converters_sql.go
+package convert
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+	"time"
+)
+
+// --- PostgreSQL -> MySQL ---
+
+func mapPostgresToMySQL(pgType string) (string, error) {
+	pgType = strings.ToUpper(pgType)
+	
+	// Handle arrays (simple detection)
+	if strings.HasSuffix(pgType, "[]") || strings.HasPrefix(pgType, "_") {
+		return "LONGTEXT", nil // Flatten arrays to JSON string
+	}
+
+	switch pgType {
+	case "INTEGER", "INT4", "INT":
+		return "INT", nil
+	case "BIGINT", "INT8":
+		return "BIGINT", nil
+	case "SMALLINT", "INT2":
+		return "SMALLINT", nil
+	case "SERIAL", "BIGSERIAL":
+		return "BIGINT", nil // Auto-increment handled by dest definition usually
+	case "VARCHAR", "CHARACTER VARYING":
+		return "VARCHAR(255)", nil // Length often lost in generic map, default safe
+	case "TEXT":
+		return "LONGTEXT", nil
+	case "BOOLEAN", "BOOL":
+		return "TINYINT(1)", nil
+	case "TIMESTAMP", "TIMESTAMPTZ", "TIMESTAMP WITH TIME ZONE":
+		return "DATETIME(6)", nil
+	case "NUMERIC", "DECIMAL":
+		return "DECIMAL(65,30)", nil
+	case "JSON", "JSONB":
+		return "LONGTEXT", nil // Or JSON if MySQL 5.7+
+	case "UUID":
+		return "CHAR(36)", nil
+	case "BYTEA":
+		return "LONGBLOB", nil
+	default:
+		return "TEXT", nil // Safe default for unknown types
+	}
+}
+
+func convertPostgresToMySQL(val any, pgType string) (any, error) {
+	if val == nil {
+		return nil, nil
+	}
+
+	// 1. Time Handling
+	// Postgres driver might return time.Time, MySQL driver expects time.Time or string
+	if t, ok := val.(time.Time); ok {
+		// Ensure UTC for consistency
+		return t.UTC(), nil
+	}
+
+	// 2. Boolean Handling
+	// Postgres returns bool, MySQL expects 0/1 (TinyInt) usually handled by driver, 
+	// but explicit conversion ensures safety.
+	if b, ok := val.(bool); ok {
+		if b {
+			return 1, nil
+		}
+		return 0, nil
+	}
+
+	// 3. Map/Slice (JSON/Array) -> String
+	switch v := val.(type) {
+	case map[string]interface{}, []interface{}:
+		b, err := json.Marshal(v)
+		if err != nil {
+			return nil, fmt.Errorf("failed to marshal complex type: %w", err)
+		}
+		return string(b), nil
+	}
+
+	return val, nil
+}
+
+// --- MySQL -> PostgreSQL ---
+
+func mapMySQLToPostgres(mysqlType string) (string, error) {
+	mysqlType = strings.ToUpper(mysqlType)
+	
+	if strings.Contains(mysqlType, "INT") {
+		if strings.Contains(mysqlType, "TINYINT(1)") {
+			return "BOOLEAN", nil
+		}
+		return "INTEGER", nil
+	}
+	if strings.Contains(mysqlType, "BIGINT") {
+		return "BIGINT", nil
+	}
+	if strings.Contains(mysqlType, "CHAR") || strings.Contains(mysqlType, "TEXT") {
+		return "TEXT", nil
+	}
+	if strings.Contains(mysqlType, "DATETIME") || strings.Contains(mysqlType, "TIMESTAMP") {
+		return "TIMESTAMP", nil
+	}
+	if strings.Contains(mysqlType, "DECIMAL") || strings.Contains(mysqlType, "NUMERIC") {
+		return "NUMERIC", nil
+	}
+	if strings.Contains(mysqlType, "JSON") {
+		return "JSONB", nil
+	}
+	if strings.Contains(mysqlType, "BLOB") {
+		return "BYTEA", nil
+	}
+
+	return "TEXT", nil
+}
+
+func convertMySQLToPostgres(val any, mysqlType string) (any, error) {
+	if val == nil {
+		return nil, nil
+	}
+
+	// 1. Boolean Handling (MySQL TinyInt 1/0 -> Postgres Bool)
+	// Usually comes as int64 or []byte depending on driver config
+	if i, ok := val.(int64); ok {
+		if strings.Contains(strings.ToUpper(mysqlType), "TINYINT(1)") {
+			return i == 1, nil
+		}
+	}
+    // Handle []byte from MySQL text/blobs
+    if b, ok := val.([]byte); ok {
+        // If target is JSONB, validate?
+        // For now, return string as pgx handles string->text/jsonb well
+        return string(b), nil
+    }
+
+	return val, nil
+}
