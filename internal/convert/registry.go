@@ -1,4 +1,3 @@
-// internal/convert/registry.go
 package convert
 
 import (
@@ -12,8 +11,7 @@ var (
 )
 
 func init() {
-	// Register default strategies
-	Register(&AutoStrategy{})
+	Register(NewAutoStrategy())
 	Register(&StrictStrategy{})
 	Register(&PermissiveStrategy{})
 }
@@ -31,9 +29,11 @@ func Get(name string) (TypeMappingStrategy, error) {
 	if s, ok := registry[name]; ok {
 		return s, nil
 	}
-	// Default to Auto if not found or empty
 	if name == "" {
-		return registry["auto"], nil
+		// Return default auto strategy
+		if s, ok := registry["auto"]; ok {
+			return s, nil
+		}
 	}
 	return nil, fmt.Errorf("type mapping strategy '%s' not found", name)
 }
