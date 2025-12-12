@@ -1,0 +1,62 @@
+name: Regression Suite
+
+on:
+  pull_request:
+    branches: [ "main" ]
+  push:
+    branches: [ "main" ]
+
+jobs:
+  regression-test:
+    name: v1 Compatibility Check
+    runs-on: ubuntu-latest
+    
+    # Service containers to match docker-compose environment
+    services:
+      postgres:
+        image: postgres:15-alpine
+        env:
+          POSTGRES_USER: user
+          POSTGRES_PASSWORD: password
+          POSTGRES_DB: source_db
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: rootpassword
+          MYSQL_DATABASE: dest_db
+          MYSQL_USER: user
+          MYSQL_PASSWORD: password
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=3
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v4
+        with:
+          go-version: '1.21'
+
+      - name: Run Regression Suite
+        run: go test -v ./tests/regression/
+        env:
+          # Match service credentials
+          SYNQ_SOURCE_DSN: "postgres://user:password@localhost:5432/source_db?sslmode=disable"
+          SYNQ_DEST_DSN: "mysql://user:password@tcp(localhost:3306)/dest_db"
+
+      - name: Run Benchmarks (Performance Gate)
+        run: go test -bench=. ./tests/regression/
