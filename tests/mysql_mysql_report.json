@@ -1,0 +1,25 @@
+{
+  "status": "completed",
+  "started_at": "2025-12-12T23:17:05.642455371+05:30",
+  "completed_at": "2025-12-12T23:17:05.656511369+05:30",
+  "duration_seconds": 0.014055968,
+  "source": "[REDACTED]",
+  "destination": "[REDACTED]",
+  "tables": [
+    {
+      "name": "products",
+      "rows_read": 2,
+      "rows_written": 2,
+      "rows_failed": 0,
+      "duration_seconds": 0.008012435
+    }
+  ],
+  "totals": {
+    "rows_read": 2,
+    "rows_written": 2,
+    "rows_failed": 0,
+    "failure_rate": 0
+  },
+  "dlq_file": "mysql_mysql_failures.jsonl",
+  "exit_code": 0
+}
