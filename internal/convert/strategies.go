@@ -81,4 +81,3 @@ func convertValueSystems(val any, sType, sSys, tSys string, strict bool) (any, e
 	default: return val, nil
 	}
 }
-}
