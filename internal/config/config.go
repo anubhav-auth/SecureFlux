@@ -29,6 +29,18 @@ type StrategiesConfig struct {
 	TypeMapping string `mapstructure:"type_mapping"` // auto, strict, permissive
 }
 
+// v2 Type Overrides
+type TypeMappingRule struct {
+	SourceType string `mapstructure:"source_type"`
+	TargetType string `mapstructure:"target_type"`
+}
+
+type TypeOverride struct {
+	SourceSystem string            `mapstructure:"source_system"`
+	TargetSystem string            `mapstructure:"target_system"`
+	Mappings     []TypeMappingRule `mapstructure:"mappings"`
+}
+
 type Config struct {
 	SourceDSN      string         `mapstructure:"source"`
 	DestDSN        string         `mapstructure:"dest"`
@@ -48,6 +60,7 @@ type Config struct {
     // v2 Configuration
     Strategies    StrategiesConfig `mapstructure:"strategies"`
     ResourceOrder []string         `mapstructure:"resource_order"`
+    TypeOverrides []TypeOverride   `mapstructure:"type_overrides"`
 }
 
 func LoadConfig(cfgFile string) (*Config, error) {
@@ -89,4 +102,5 @@ func LoadConfig(cfgFile string) (*Config, error) {
 	}
 
 	return &cfg, nil
+}
 }
