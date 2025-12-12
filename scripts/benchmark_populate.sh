@@ -190,7 +190,8 @@ for i in {1..20}; do
         echo "CREATE TABLE table1 (id INT PRIMARY KEY AUTO_INCREMENT, parent_id INT NOT NULL, uuid_ref CHAR(36), created_at DATETIME ${col_defs} ${pii_defs} ${constraints});" >> mysql_v8_schema.sql
     else
         prev=$((i-1))
-        echo "CREATE TABLE table$i (id INT PRIMARY KEY AUTO_INCREMENT, parent_id INT NOT NULL, created_at DATETIME ${col_defs} ${pii_defs} ${constraints}, FOREIGN KEY (parent_id) REFERENCES table$prev(id));" >> mysql_v8_schema.sql
+        # CORRECTED LINE BELOW: Added uuid_ref CHAR(36)
+        echo "CREATE TABLE table$i (id INT PRIMARY KEY AUTO_INCREMENT, parent_id INT NOT NULL, uuid_ref CHAR(36), created_at DATETIME ${col_defs} ${pii_defs} ${constraints}, FOREIGN KEY (parent_id) REFERENCES table$prev(id));" >> mysql_v8_schema.sql
     fi
 done
 
