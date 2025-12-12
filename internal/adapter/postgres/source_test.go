@@ -1,3 +1,4 @@
+// internal/adapter/postgres/source_test.go
 package postgres
 
 import (
@@ -7,6 +8,7 @@ import (
 	"time"
 
 	"github.com/anubhav-auth/synq/internal/adapter"
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -21,6 +23,21 @@ func TestPostgresSource_Integration(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
+	// FIX: Ensure 'users' table exists for this test to avoid environment dependency errors
+	setupConn, err := pgx.Connect(ctx, dsn)
+	require.NoError(t, err)
+	_, err = setupConn.Exec(ctx, `
+		CREATE TABLE IF NOT EXISTS users (
+			id SERIAL PRIMARY KEY,
+			email VARCHAR(255),
+			active BOOLEAN
+		);
+		DELETE FROM users;
+		INSERT INTO users (email, active) VALUES ('test@example.com', true);
+	`)
+	require.NoError(t, err)
+	setupConn.Close(ctx)
+
 	src := NewPostgresSource()
 	// Enable insecure for local docker testing
 	src.allowInsecure = true 
@@ -28,7 +45,7 @@ func TestPostgresSource_Integration(t *testing.T) {
 	cfg := adapter.AdapterConfig{DSN: dsn}
 
 	// 1. Connect
-	err := src.Connect(ctx, cfg)
+	err = src.Connect(ctx, cfg)
 	require.NoError(t, err, "Connect failed")
 	defer src.Close()
 
