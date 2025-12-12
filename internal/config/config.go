@@ -103,4 +103,3 @@ func LoadConfig(cfgFile string) (*Config, error) {
 
 	return &cfg, nil
 }
-}
