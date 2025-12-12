@@ -126,6 +126,3 @@ Code snippet
 
 # Ignore all DLQ files
 *.jsonl
-
-# Ignore local config files
-*_config.yaml
