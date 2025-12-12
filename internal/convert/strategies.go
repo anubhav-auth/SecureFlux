@@ -1,85 +1,84 @@
-// internal/convert/strategies.go
 package convert
 
 import (
 	"fmt"
+	"strings"
+	"sync"
 )
 
-// --- Auto Strategy (Default) ---
-type AutoStrategy struct{}
+// AutoStrategy applies overrides if present, otherwise attempts best-effort mapping.
+type AutoStrategy struct{
+	mu        sync.RWMutex
+	overrides map[string]string // key format: "sourceSys|targetSys|sourceType" -> targetType
+}
+
+func NewAutoStrategy() *AutoStrategy {
+	return &AutoStrategy{
+		overrides: make(map[string]string),
+	}
+}
 
 func (s *AutoStrategy) Name() string { return "auto" }
 
-func (s *AutoStrategy) MapType(sourceType, sourceSys, targetSys string) (string, error) {
-	// Delegate to specific system pair converters
-	return mapTypeSystems(sourceType, sourceSys, targetSys, false)
+func (s *AutoStrategy) SetOverride(sourceSys, targetSys, sourceType, targetType string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := fmt.Sprintf("%s|%s|%s", sourceSys, targetSys, strings.ToUpper(sourceType))
+	s.overrides[key] = targetType
 }
 
-func (s *AutoStrategy) ConvertValue(val any, sourceType, sourceSys, targetSys string) (any, error) {
-	return convertValueSystems(val, sourceType, sourceSys, targetSys, false)
-}
+func (s *AutoStrategy) MapType(st, ss, ts string) (string, error) { 
+	s.mu.RLock()
+	key := fmt.Sprintf("%s|%s|%s", ss, ts, strings.ToUpper(st))
+	target, found := s.overrides[key]
+	s.mu.RUnlock()
 
-// --- Strict Strategy ---
-type StrictStrategy struct{}
-
-func (s *StrictStrategy) Name() string { return "strict" }
-
-func (s *StrictStrategy) MapType(sourceType, sourceSys, targetSys string) (string, error) {
-	return mapTypeSystems(sourceType, sourceSys, targetSys, true)
-}
-
-func (s *StrictStrategy) ConvertValue(val any, sourceType, sourceSys, targetSys string) (any, error) {
-	return convertValueSystems(val, sourceType, sourceSys, targetSys, true)
-}
-
-// --- Permissive Strategy ---
-type PermissiveStrategy struct{}
-
-func (s *PermissiveStrategy) Name() string { return "permissive" }
-
-func (s *PermissiveStrategy) MapType(sourceType, sourceSys, targetSys string) (string, error) {
-	t, err := mapTypeSystems(sourceType, sourceSys, targetSys, false)
-	if err != nil {
-		// Fallback to generic text type
-		return "TEXT", nil
+	if found {
+		return target, nil
 	}
+	return mapTypeSystems(st, ss, ts, false) 
+}
+
+func (s *AutoStrategy) ConvertValue(v any, st, ss, ts string) (any, error) { 
+	return convertValueSystems(v, st, ss, ts, false) 
+}
+
+// StrictStrategy fails on ambiguous conversions.
+type StrictStrategy struct{}
+func (s *StrictStrategy) Name() string { return "strict" }
+func (s *StrictStrategy) MapType(st, ss, ts string) (string, error) { return mapTypeSystems(st, ss, ts, true) }
+func (s *StrictStrategy) ConvertValue(v any, st, ss, ts string) (any, error) { return convertValueSystems(v, st, ss, ts, true) }
+
+// PermissiveStrategy falls back to TEXT/String on failure.
+type PermissiveStrategy struct{}
+func (s *PermissiveStrategy) Name() string { return "permissive" }
+func (s *PermissiveStrategy) MapType(st, ss, ts string) (string, error) {
+	t, err := mapTypeSystems(st, ss, ts, false)
+	if err != nil { return "TEXT", nil }
 	return t, nil
 }
-
-func (s *PermissiveStrategy) ConvertValue(val any, sourceType, sourceSys, targetSys string) (any, error) {
-	v, err := convertValueSystems(val, sourceType, sourceSys, targetSys, false)
-	if err != nil {
-		// Fallback to string representation
-		return fmt.Sprintf("%v", val), nil
-	}
-	return v, nil
+func (s *PermissiveStrategy) ConvertValue(v any, st, ss, ts string) (any, error) {
+	val, err := convertValueSystems(v, st, ss, ts, false)
+	if err != nil { return fmt.Sprintf("%v", v), nil }
+	return val, nil
 }
 
-// --- Central Dispatcher for System Pairs ---
-
+// Helpers
 func mapTypeSystems(sType, sSys, tSys string, strict bool) (string, error) {
 	key := sSys + "->" + tSys
-	
 	switch key {
-	case "postgres->mysql":
-		return mapPostgresToMySQL(sType)
-	case "mysql->postgres":
-		return mapMySQLToPostgres(sType)
-	default:
-		// Identity or unknown: assume types match or rely on driver defaults
-		return sType, nil
+	case "postgres->mysql": return mapPostgresToMySQL(sType)
+	case "mysql->postgres": return mapMySQLToPostgres(sType)
+	default: return sType, nil
 	}
 }
 
 func convertValueSystems(val any, sType, sSys, tSys string, strict bool) (any, error) {
 	key := sSys + "->" + tSys
-	
 	switch key {
-	case "postgres->mysql":
-		return convertPostgresToMySQL(val, sType)
-	case "mysql->postgres":
-		return convertMySQLToPostgres(val, sType)
-	default:
-		return val, nil
+	case "postgres->mysql": return convertPostgresToMySQL(val, sType)
+	case "mysql->postgres": return convertMySQLToPostgres(val, sType)
+	default: return val, nil
 	}
+}
 }
