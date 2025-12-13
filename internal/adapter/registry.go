@@ -17,6 +17,10 @@ type AdapterInfo struct {
 	Name        string
 	Description string
 	Roles       []string // e.g. "source", "destination"
+	
+	// Capabilities metadata
+	SourceCaps *SourceCapabilities
+	DestCaps   *DestinationCapabilities
 }
 
 // Registry manages the lifecycle and discovery of database adapters.
@@ -37,25 +41,25 @@ var (
 )
 
 // RegisterSource adds a source adapter factory to the registry.
-func RegisterSource(scheme, name string, factory SourceAdapterFactory) {
+func RegisterSource(scheme, name string, caps SourceCapabilities, factory SourceAdapterFactory) {
 	globalRegistry.mu.Lock()
 	defer globalRegistry.mu.Unlock()
 
 	globalRegistry.sources[scheme] = factory
-	updateInfo(scheme, name, "source")
+	updateInfo(scheme, name, "source", &caps, nil)
 }
 
 // RegisterDestination adds a destination adapter factory to the registry.
-func RegisterDestination(scheme, name string, factory DestinationAdapterFactory) {
+func RegisterDestination(scheme, name string, caps DestinationCapabilities, factory DestinationAdapterFactory) {
 	globalRegistry.mu.Lock()
 	defer globalRegistry.mu.Unlock()
 
 	globalRegistry.destinations[scheme] = factory
-	updateInfo(scheme, name, "destination")
+	updateInfo(scheme, name, "destination", nil, &caps)
 }
 
 // updateInfo updates the metadata for an adapter scheme.
-func updateInfo(scheme, name, role string) {
+func updateInfo(scheme, name, role string, srcCaps *SourceCapabilities, destCaps *DestinationCapabilities) {
 	info, exists := globalRegistry.infos[scheme]
 	if !exists {
 		info = AdapterInfo{
@@ -75,6 +79,13 @@ func updateInfo(scheme, name, role string) {
 	}
 	if !roleExists {
 		info.Roles = append(info.Roles, role)
+	}
+	
+	if srcCaps != nil {
+		info.SourceCaps = srcCaps
+	}
+	if destCaps != nil {
+		info.DestCaps = destCaps
 	}
 	
 	globalRegistry.infos[scheme] = info
@@ -145,6 +156,14 @@ func ListAdapters() []AdapterInfo {
 		list = append(list, info)
 	}
 	return list
+}
+
+// GetAdapterInfo retrieves details for a specific scheme.
+func GetAdapterInfo(scheme string) (AdapterInfo, bool) {
+	globalRegistry.mu.RLock()
+	defer globalRegistry.mu.RUnlock()
+	info, ok := globalRegistry.infos[scheme]
+	return info, ok
 }
 
 // ParseScheme extracts the scheme (e.g., "postgres", "mysql") from a DSN.
