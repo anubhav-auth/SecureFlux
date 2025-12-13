@@ -37,11 +37,13 @@ func NewMySQLSourceFactory(cfg adapter.AdapterConfig) (adapter.SourceAdapter, er
 	return src, nil
 }
 
+// init() removed - registration handled in adapter.go
+
 func (m *MySQLSource) Capabilities() adapter.SourceCapabilities {
 	return adapter.SourceCapabilities{
 		HasSchema:            true,
 		HasDependencies:      true,
-		SupportsCursors:      false, // MySQL uses client-side iteration, not explicit cursors like PG
+		SupportsCursors:      false,
 		SupportsParallelRead: false,
 		SupportsFilters:      true,
 		StreamsOrdered:       true,
@@ -51,7 +53,6 @@ func (m *MySQLSource) Capabilities() adapter.SourceCapabilities {
 func (m *MySQLSource) Connect(ctx context.Context, cfg adapter.AdapterConfig) error {
 	dsn := cfg.DSN
 
-	// Security Check
 	if !m.allowInsecure {
 		hasTLS := strings.Contains(dsn, "tls=")
 		tlsDisabled := strings.Contains(dsn, "tls=false")
@@ -60,12 +61,10 @@ func (m *MySQLSource) Connect(ctx context.Context, cfg adapter.AdapterConfig) er
 		}
 	}
 
-	// Normalize DSN (strip scheme)
 	if strings.HasPrefix(dsn, "mysql://") {
 		dsn = strings.TrimPrefix(dsn, "mysql://")
 	}
 
-	// Ensure parseTime is enabled for correct time.Time scanning
 	if !strings.Contains(dsn, "parseTime=true") {
 		if strings.Contains(dsn, "?") {
 			dsn += "&parseTime=true"
@@ -194,9 +193,6 @@ func (m *MySQLSource) StreamBatches(ctx context.Context, resource string, batchS
 	go func() {
 		defer close(out)
 
-		// MySQL streaming relies on standard Rows iteration.
-		// For huge datasets, proper connection configuration (net_write_timeout, etc.) is vital,
-		// but Go's standard driver handles basic streaming well via Next().
 		query := fmt.Sprintf("SELECT * FROM `%s`", resource)
 		rows, err := m.db.QueryContext(ctx, query)
 		if err != nil {
@@ -211,8 +207,6 @@ func (m *MySQLSource) StreamBatches(ctx context.Context, resource string, batchS
 			return
 		}
 
-		// Prepare scanning buffers
-		// We use []interface{} pointers to scan generic data
 		readValues := make([]interface{}, len(cols))
 		readPtrs := make([]interface{}, len(cols))
 		for i := range readValues {
@@ -229,25 +223,17 @@ func (m *MySQLSource) StreamBatches(ctx context.Context, resource string, batchS
 				return
 			}
 
-			// Map to GenericRecord Data
 			data := make(map[string]interface{}, len(cols))
 			for i, col := range cols {
 				val := readValues[i]
-
-				// MySQL driver specific handling
-				// []byte is returned for text/char types unless parseTime=true is used for dates
 				if b, ok := val.([]byte); ok {
-					// Convert []byte to string for generic JSON compatibility
 					val = string(b)
-					
-					// Attempt basic UUID detection if it looks like one (36 chars)
 					if len(val.(string)) == 36 {
 						if _, err := uuid.Parse(val.(string)); err == nil {
-							// It's valid UUID string, keep it as is
+							// Valid UUID string
 						}
 					}
 				}
-				
 				data[col] = val
 			}
 
@@ -259,21 +245,18 @@ func (m *MySQLSource) StreamBatches(ctx context.Context, resource string, batchS
 				},
 			})
 
-			// Flush if batch full
 			if len(batch.Records) >= batchSize {
 				select {
 				case out <- *batch:
 				case <-ctx.Done():
 					return
 				}
-				// Get new batch
 				batch = m.batchPool.Get()
 				batch.Resource = resource
 				batch.BatchID = fmt.Sprintf("%d", time.Now().UnixNano())
 			}
 		}
 
-		// Flush remaining
 		if len(batch.Records) > 0 {
 			select {
 			case out <- *batch:
@@ -281,7 +264,6 @@ func (m *MySQLSource) StreamBatches(ctx context.Context, resource string, batchS
 				return
 			}
 		} else {
-			// Return unused batch to pool
 			m.batchPool.Put(batch)
 		}
 	}()
