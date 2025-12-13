@@ -1,3 +1,4 @@
+// internal/adapter/postgres/source.go
 package postgres
 
 import (
@@ -28,6 +29,8 @@ func NewPostgresSource() *PostgresSource {
 		batchPool: types.NewBatchPool(),
 	}
 }
+
+// init() removed - registration handled in adapter.go
 
 func (p *PostgresSource) Capabilities() adapter.SourceCapabilities {
 	return adapter.SourceCapabilities{
@@ -239,25 +242,15 @@ func (p *PostgresSource) StreamBatches(ctx context.Context, resource string, bat
 				data := make(map[string]interface{}, len(cols))
 				for i, col := range cols {
 					val := values[i]
-
-					// ---------------------------------------------------------
-					// ROBUSTNESS FIX: Normalize Postgres Types
-					// ---------------------------------------------------------
-					// Postgres OID 2950 = UUID
-					// pgx often returns this as [16]uint8. We must convert to string
-					// so downstream JSON/MySQL adapters can handle it.
-					if fds[i].DataTypeOID == 2950 {
+					if fds[i].DataTypeOID == 2950 { // UUID
 						if b, ok := val.([16]uint8); ok {
-							// Convert raw bytes to UUID string
 							val = uuid.UUID(b).String()
 						} else if bSlice, ok := val.([]byte); ok && len(bSlice) == 16 {
-							// Handle dynamic slice case
 							var bArr [16]byte
 							copy(bArr[:], bSlice)
 							val = uuid.UUID(bArr).String()
 						}
 					}
-
 					data[col] = val
 				}
 
