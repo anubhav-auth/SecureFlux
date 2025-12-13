@@ -1,3 +1,4 @@
+// internal/cli/migrate.go
 package cli
 
 import (
@@ -71,8 +72,8 @@ func bindFlags(cmd *cobra.Command) {
 	viper.BindPFlag("output", cmd.Flags().Lookup("output"))
 	viper.BindPFlag("quiet", cmd.Flags().Lookup("quiet"))
 	viper.BindPFlag("log_level", cmd.Flags().Lookup("log-level"))
-    // FIX 2: Bind allow-insecure
     viper.BindPFlag("allow_insecure", cmd.Flags().Lookup("allow-insecure"))
+    viper.BindPFlag("strategies.dependency", cmd.Flags().Lookup("strategy"))
 }
 
 func init() {
@@ -89,6 +90,6 @@ func init() {
 	migrateCmd.Flags().String("output", "migration_report.json", "Summary report output path")
 	migrateCmd.Flags().Bool("quiet", false, "Suppress progress output")
 	migrateCmd.Flags().String("log-level", "info", "Log level (debug, info, warn, error)")
-    // FIX 2: Add flag definition
     migrateCmd.Flags().Bool("allow-insecure", false, "Allow non-TLS database connections")
+    migrateCmd.Flags().String("strategy", "auto", "Dependency resolution strategy (auto|topological|alphabetical|explicit|none)")
 }
