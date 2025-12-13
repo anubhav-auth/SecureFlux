@@ -18,79 +18,76 @@ var validateCmd = &cobra.Command{
 	Short: "Run pre-flight validation checks",
 	Long:  `Validates connectivity, schema availability, and compatibility between source and destination without migrating data.`,
 	Run: func(cmd *cobra.Command, args []string) {
-		log.Logger = log.Output(zerolog.ConsoleWriter{Out: cmd.OutOrStdout(), TimeFormat: time.TimeOnly})
+		out := cmd.OutOrStdout()
+		log.Logger = log.Output(zerolog.ConsoleWriter{Out: out, TimeFormat: time.TimeOnly})
 		
 		bindFlags(cmd)
 		sourceDSN := viper.GetString("source")
 		destDSN := viper.GetString("dest")
 		allowInsecure := viper.GetBool("allow_insecure")
-		requestedStrategy := viper.GetString("strategies.dependency") // Get mapped flag
+		requestedStrategy := viper.GetString("strategies.dependency")
 
 		if sourceDSN == "" || destDSN == "" {
-			fmt.Println("Error: --source and --dest are required.")
+			fmt.Fprintln(out, "Error: --source and --dest are required.")
 			return
 		}
 
-		fmt.Println("\nRunning Validation...")
-		fmt.Println("---------------------")
+		fmt.Fprintln(out, "\nRunning Validation...")
+		fmt.Fprintln(out, "---------------------")
 
 		opts := make(map[string]string)
 		if allowInsecure {
 			opts["allow_insecure"] = "true"
 		}
 
-		fmt.Print("Source: Connecting... ")
+		fmt.Fprint(out, "Source: Connecting... ")
 		src, err := adapter.GetSource(sourceDSN, opts)
 		if err != nil {
-			fmt.Printf("FAIL\n  -> %v\n", err)
+			fmt.Fprintf(out, "FAIL\n  -> %v\n", err)
 			return
 		}
 		defer src.Close()
-		fmt.Println("OK")
+		fmt.Fprintln(out, "OK")
 
-		fmt.Print("Source: Discovering resources... ")
+		fmt.Fprint(out, "Source: Discovering resources... ")
 		resources, err := src.DiscoverResources(context.Background())
 		if err != nil {
-			fmt.Printf("FAIL\n  -> %v\n", err)
+			fmt.Fprintf(out, "FAIL\n  -> %v\n", err)
 			return
 		}
-		fmt.Printf("OK (%d resources found)\n", len(resources))
+		fmt.Fprintf(out, "OK (%d resources found)\n", len(resources))
 
-		fmt.Print("Destination: Connecting... ")
+		fmt.Fprint(out, "Destination: Connecting... ")
 		dest, err := adapter.GetDestination(destDSN, opts)
 		if err != nil {
-			fmt.Printf("FAIL\n  -> %v\n", err)
+			fmt.Fprintf(out, "FAIL\n  -> %v\n", err)
 			return
 		}
 		defer dest.Close()
-		fmt.Println("OK")
+		fmt.Fprintln(out, "OK")
 
-		fmt.Println("\nCompatibility Analysis:")
+		fmt.Fprintln(out, "\nCompatibility Analysis:")
 		matcher := adapter.CapabilityMatcher{}
 		report := matcher.MatchCapabilities(src.Capabilities(), dest.Capabilities())
 
 		// Determine Strategy
 		strategy := "alphabetical"
-		
-		// If user explicitly provided a strategy (via flag or config), respect it.
-		// Note: viper.GetString returns default "auto" if not set, or the value if set.
 		if requestedStrategy != "" && requestedStrategy != "auto" {
 			strategy = requestedStrategy
 		} else if src.Capabilities().HasDependencies {
 			strategy = "topological"
 		}
-		
-		fmt.Printf("  - Dependency Strategy: %s\n", strategy)
+		fmt.Fprintf(out, "  - Dependency Strategy: %s\n", strategy)
 
 		if len(report.Warnings) > 0 {
 			for _, w := range report.Warnings {
-				fmt.Printf("  - [WARNING] %s\n", w)
+				fmt.Fprintf(out, "  - [WARNING] %s\n", w)
 			}
 		} else {
-			fmt.Println("  - No compatibility issues detected.")
+			fmt.Fprintln(out, "  - No compatibility issues detected.")
 		}
 
-		fmt.Println("\nValidation Complete. Ready to migrate.")
+		fmt.Fprintln(out, "\nValidation Complete. Ready to migrate.")
 	},
 }
 
@@ -99,7 +96,6 @@ func init() {
 	validateCmd.Flags().String("source", "", "Source DSN")
 	validateCmd.Flags().String("dest", "", "Destination DSN")
 	validateCmd.Flags().Bool("allow-insecure", false, "Allow non-TLS connections")
-	// Added --strategy flag
 	validateCmd.Flags().String("strategy", "auto", "Dependency resolution strategy (auto|topological|alphabetical|explicit|none)")
 	viper.BindPFlag("strategies.dependency", validateCmd.Flags().Lookup("strategy"))
 }
