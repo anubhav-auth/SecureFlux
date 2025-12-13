@@ -52,7 +52,7 @@ func (d *SQLiteDestination) ValidateResource(ctx context.Context, resource strin
 }
 
 func (d *SQLiteDestination) PrepareResource(ctx context.Context, resource string, schema *types.Schema) error {
-	return nil // Schema creation out of scope for Phase 22 MVP
+	return nil 
 }
 
 func (d *SQLiteDestination) WriteBatch(ctx context.Context, batch types.GenericBatch) (*adapter.WriteResult, error) {
@@ -88,7 +88,8 @@ func (d *SQLiteDestination) WriteBatch(ctx context.Context, batch types.GenericB
 	for _, rec := range batch.Records {
 		vals := make([]interface{}, len(cols))
 		for i, col := range cols {
-			vals[i] = rec.Data[col]
+			// Sanitize for SQL (Map -> String)
+			vals[i] = adapter.SanitizeValue(rec.Data[col])
 		}
 		if _, err := stmt.ExecContext(ctx, vals...); err != nil {
 			return &adapter.WriteResult{RowsFailed: int64(len(batch.Records)), Errors: []error{err}}, err
