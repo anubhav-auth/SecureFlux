@@ -33,11 +33,11 @@ func (m *MockDest) Capabilities() DestinationCapabilities { return DestinationCa
 
 func TestRegistry_RegistrationAndRetrieval(t *testing.T) {
 	// 1. Register Mock Adapters
-	RegisterSource("mock-src", "Mock Source", func(cfg AdapterConfig) (SourceAdapter, error) {
+	RegisterSource("mock-src", "Mock Source", SourceCapabilities{}, func(cfg AdapterConfig) (SourceAdapter, error) {
 		return &MockSource{}, nil
 	})
 
-	RegisterDestination("mock-dest", "Mock Destination", func(cfg AdapterConfig) (DestinationAdapter, error) {
+	RegisterDestination("mock-dest", "Mock Destination", DestinationCapabilities{}, func(cfg AdapterConfig) (DestinationAdapter, error) {
 		return &MockDest{}, nil
 	})
 
@@ -61,7 +61,7 @@ func TestRegistry_RegistrationAndRetrieval(t *testing.T) {
 
 func TestRegistry_ListAdapters(t *testing.T) {
 	// Register a unique adapter for this test
-	RegisterSource("list-test", "List Test", func(cfg AdapterConfig) (SourceAdapter, error) {
+	RegisterSource("list-test", "List Test", SourceCapabilities{}, func(cfg AdapterConfig) (SourceAdapter, error) {
 		return &MockSource{}, nil
 	})
 
@@ -105,10 +105,10 @@ func TestParseScheme(t *testing.T) {
 
 func TestRegistry_BidirectionalRegistration(t *testing.T) {
 	// Test an adapter that is both source and destination
-	RegisterSource("bidi", "Bidirectional", func(cfg AdapterConfig) (SourceAdapter, error) {
+	RegisterSource("bidi", "Bidirectional", SourceCapabilities{}, func(cfg AdapterConfig) (SourceAdapter, error) {
 		return &MockSource{}, nil
 	})
-	RegisterDestination("bidi", "Bidirectional", func(cfg AdapterConfig) (DestinationAdapter, error) {
+	RegisterDestination("bidi", "Bidirectional", DestinationCapabilities{}, func(cfg AdapterConfig) (DestinationAdapter, error) {
 		return &MockDest{}, nil
 	})
 
