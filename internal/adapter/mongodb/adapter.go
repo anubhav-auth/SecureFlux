@@ -1,8 +1,16 @@
+// internal/adapter/mongodb/adapter.go
 package mongodb
 
 import "github.com/anubhav-auth/synq/internal/adapter"
 
 func init() {
-	adapter.RegisterSource("mongodb", "MongoDB", NewMongoDBSourceFactory)
-	adapter.RegisterDestination("mongodb", "MongoDB", NewMongoDBDestinationFactory)
+	srcCaps := adapter.SourceCapabilities{
+		HasSchema: false, HasDependencies: false, SupportsCursors: true,
+	}
+	destCaps := adapter.DestinationCapabilities{
+		RequiresSchema: false, SupportsTransactions: false, SupportsBulkInsert: true, SupportsSchemaCreation: true,
+	}
+
+	adapter.RegisterSource("mongodb", "MongoDB", srcCaps, NewMongoDBSourceFactory)
+	adapter.RegisterDestination("mongodb", "MongoDB", destCaps, NewMongoDBDestinationFactory)
 }
