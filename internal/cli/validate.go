@@ -18,14 +18,13 @@ var validateCmd = &cobra.Command{
 	Short: "Run pre-flight validation checks",
 	Long:  `Validates connectivity, schema availability, and compatibility between source and destination without migrating data.`,
 	Run: func(cmd *cobra.Command, args []string) {
-		// Setup minimalist logging for validation output
 		log.Logger = log.Output(zerolog.ConsoleWriter{Out: cmd.OutOrStdout(), TimeFormat: time.TimeOnly})
 		
-		// Ensure flags are bound if called directly (dry-run reuses this)
 		bindFlags(cmd)
 		sourceDSN := viper.GetString("source")
 		destDSN := viper.GetString("dest")
 		allowInsecure := viper.GetBool("allow_insecure")
+		requestedStrategy := viper.GetString("strategies.dependency") // Get mapped flag
 
 		if sourceDSN == "" || destDSN == "" {
 			fmt.Println("Error: --source and --dest are required.")
@@ -40,7 +39,6 @@ var validateCmd = &cobra.Command{
 			opts["allow_insecure"] = "true"
 		}
 
-		// 1. Validate Source
 		fmt.Print("Source: Connecting... ")
 		src, err := adapter.GetSource(sourceDSN, opts)
 		if err != nil {
@@ -58,7 +56,6 @@ var validateCmd = &cobra.Command{
 		}
 		fmt.Printf("OK (%d resources found)\n", len(resources))
 
-		// 2. Validate Destination
 		fmt.Print("Destination: Connecting... ")
 		dest, err := adapter.GetDestination(destDSN, opts)
 		if err != nil {
@@ -68,16 +65,21 @@ var validateCmd = &cobra.Command{
 		defer dest.Close()
 		fmt.Println("OK")
 
-		// 3. Pipeline Capability Check
 		fmt.Println("\nCompatibility Analysis:")
 		matcher := adapter.CapabilityMatcher{}
 		report := matcher.MatchCapabilities(src.Capabilities(), dest.Capabilities())
 
 		// Determine Strategy
 		strategy := "alphabetical"
-		if src.Capabilities().HasDependencies {
+		
+		// If user explicitly provided a strategy (via flag or config), respect it.
+		// Note: viper.GetString returns default "auto" if not set, or the value if set.
+		if requestedStrategy != "" && requestedStrategy != "auto" {
+			strategy = requestedStrategy
+		} else if src.Capabilities().HasDependencies {
 			strategy = "topological"
 		}
+		
 		fmt.Printf("  - Dependency Strategy: %s\n", strategy)
 
 		if len(report.Warnings) > 0 {
@@ -94,8 +96,10 @@ var validateCmd = &cobra.Command{
 
 func init() {
 	rootCmd.AddCommand(validateCmd)
-	// Flags duplicated from migrate for standalone usage
 	validateCmd.Flags().String("source", "", "Source DSN")
 	validateCmd.Flags().String("dest", "", "Destination DSN")
 	validateCmd.Flags().Bool("allow-insecure", false, "Allow non-TLS connections")
+	// Added --strategy flag
+	validateCmd.Flags().String("strategy", "auto", "Dependency resolution strategy (auto|topological|alphabetical|explicit|none)")
+	viper.BindPFlag("strategies.dependency", validateCmd.Flags().Lookup("strategy"))
 }
