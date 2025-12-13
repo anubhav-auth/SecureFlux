@@ -88,7 +88,7 @@ func (d *SQLiteDestination) WriteBatch(ctx context.Context, batch types.GenericB
 	for _, rec := range batch.Records {
 		vals := make([]interface{}, len(cols))
 		for i, col := range cols {
-			// Sanitize for SQL (Map -> String)
+			// Use Sanitizer
 			vals[i] = adapter.SanitizeValue(rec.Data[col])
 		}
 		if _, err := stmt.ExecContext(ctx, vals...); err != nil {
