@@ -1,3 +1,4 @@
+// internal/adapter/mysql/adapter.go
 package mysql
 
 import (
@@ -8,6 +9,16 @@ import (
 func init() {
 	log.Debug().Msg("Registering MySQL adapters")
 
-	adapter.RegisterSource("mysql", "MySQL", NewMySQLSourceFactory)
-	adapter.RegisterDestination("mysql", "MySQL", NewMySQLDestinationFactory)
+	srcCaps := adapter.SourceCapabilities{
+		HasSchema: true, HasDependencies: true, SupportsCursors: false, 
+		SupportsParallelRead: false, SupportsFilters: true, StreamsOrdered: true,
+	}
+
+	destCaps := adapter.DestinationCapabilities{
+		RequiresSchema: true, SupportsTransactions: true, SupportsBulkInsert: true, 
+		SupportsUpsert: true, SupportsSchemaCreation: false, SupportsIdempotent: false,
+	}
+
+	adapter.RegisterSource("mysql", "MySQL", srcCaps, NewMySQLSourceFactory)
+	adapter.RegisterDestination("mysql", "MySQL", destCaps, NewMySQLDestinationFactory)
 }
