@@ -1,4 +1,3 @@
-// internal/adapter/postgres/destination.go
 package postgres
 
 import (
@@ -16,12 +15,7 @@ type PostgresDestination struct {
 	allowInsecure bool
 }
 
-// Ensure interface compliance
 var _ adapter.DestinationAdapter = (*PostgresDestination)(nil)
-
-func init() {
-	adapter.RegisterDestination("postgres", "PostgreSQL", NewPostgresDestinationFactory)
-}
 
 func NewPostgresDestinationFactory(cfg adapter.AdapterConfig) (adapter.DestinationAdapter, error) {
 	dest := &PostgresDestination{}
@@ -67,7 +61,6 @@ func (p *PostgresDestination) Close() error {
 }
 
 func (p *PostgresDestination) ValidateResource(ctx context.Context, resource string, schema *types.Schema) error {
-	// Check if table exists in public schema
 	query := `
 		SELECT COUNT(*) 
 		FROM information_schema.tables 
@@ -86,7 +79,6 @@ func (p *PostgresDestination) ValidateResource(ctx context.Context, resource str
 }
 
 func (p *PostgresDestination) PrepareResource(ctx context.Context, resource string, schema *types.Schema) error {
-	// v2.0 MVP: Schema creation is out of scope; assume pre-created schema.
 	return nil
 }
 
@@ -95,15 +87,12 @@ func (p *PostgresDestination) WriteBatch(ctx context.Context, batch types.Generi
 		return &adapter.WriteResult{}, nil
 	}
 
-	// 1. Begin Transaction (FR-T04)
 	tx, err := p.conn.Begin(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to begin transaction: %w", err)
 	}
-	// Defer rollback; separate Commit call will handle success
 	defer tx.Rollback(ctx)
 
-	// 2. Extract Columns (Assume uniform batch structure)
 	firstData := batch.Records[0].Data
 	cols := make([]string, 0, len(firstData))
 	for k := range firstData {
@@ -114,8 +103,6 @@ func (p *PostgresDestination) WriteBatch(ctx context.Context, batch types.Generi
 		return &adapter.WriteResult{}, nil
 	}
 
-	// 3. Build Bulk INSERT Query
-	// Syntax: INSERT INTO "table" ("col1", "col2") VALUES ($1, $2), ($3, $4)...
 	var queryBuilder strings.Builder
 	queryBuilder.WriteString(fmt.Sprintf("INSERT INTO \"%s\" (", batch.Resource))
 
@@ -127,7 +114,6 @@ func (p *PostgresDestination) WriteBatch(ctx context.Context, batch types.Generi
 	}
 	queryBuilder.WriteString(") VALUES ")
 
-	// 4. Flatten Arguments
 	args := make([]interface{}, 0, len(batch.Records)*len(cols))
 	paramCount := 1
 
@@ -142,17 +128,16 @@ func (p *PostgresDestination) WriteBatch(ctx context.Context, batch types.Generi
 			}
 			queryBuilder.WriteString(fmt.Sprintf("$%d", paramCount))
 			
-			val := record.Data[col]
+			// Use the reflection-based sanitizer
+			val := adapter.SanitizeValue(record.Data[col])
 			args = append(args, val)
 			paramCount++
 		}
 		queryBuilder.WriteString(")")
 	}
 
-	// 5. Execute
 	tag, err := tx.Exec(ctx, queryBuilder.String(), args...)
 	if err != nil {
-		// Return 0 written, all failed, and the specific error
 		return &adapter.WriteResult{
 			RowsWritten: 0,
 			RowsFailed:  int64(len(batch.Records)),
@@ -160,7 +145,6 @@ func (p *PostgresDestination) WriteBatch(ctx context.Context, batch types.Generi
 		}, err
 	}
 
-	// 6. Commit Transaction (FR-T04)
 	if err := tx.Commit(ctx); err != nil {
 		return &adapter.WriteResult{
 			RowsWritten: 0,
@@ -176,7 +160,6 @@ func (p *PostgresDestination) WriteBatch(ctx context.Context, batch types.Generi
 }
 
 func (p *PostgresDestination) Commit(ctx context.Context) error {
-	// Transaction handled per batch in WriteBatch for this version
 	return nil
 }
 
@@ -185,7 +168,7 @@ func (p *PostgresDestination) Capabilities() adapter.DestinationCapabilities {
 		RequiresSchema:         true,
 		SupportsTransactions:   true,
 		SupportsBulkInsert:     true,
-		SupportsUpsert:         false, // v2.0 MVP: Upsert skipped for simplicity
+		SupportsUpsert:         false,
 		SupportsSchemaCreation: false,
 		SupportsIdempotent:     false,
 	}
