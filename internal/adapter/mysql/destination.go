@@ -16,12 +16,7 @@ type MySQLDestination struct {
 	allowInsecure bool
 }
 
-// Ensure interface compliance
 var _ adapter.DestinationAdapter = (*MySQLDestination)(nil)
-
-func init() {
-	adapter.RegisterDestination("mysql", "MySQL", NewMySQLDestinationFactory)
-}
 
 func NewMySQLDestinationFactory(cfg adapter.AdapterConfig) (adapter.DestinationAdapter, error) {
 	dest := &MySQLDestination{}
@@ -37,12 +32,11 @@ func NewMySQLDestinationFactory(cfg adapter.AdapterConfig) (adapter.DestinationA
 func (m *MySQLDestination) Connect(ctx context.Context, cfg adapter.AdapterConfig) error {
 	dsn := cfg.DSN
 	
-	// Security check
 	if !m.allowInsecure {
 		hasTLS := strings.Contains(dsn, "tls=")
 		tlsDisabled := strings.Contains(dsn, "tls=false")
 		if !hasTLS || tlsDisabled {
-			return fmt.Errorf("insecure connection rejected (missing or disabled 'tls' param); use --allow-insecure to override")
+			return fmt.Errorf("insecure connection rejected; use --allow-insecure to override")
 		}
 	}
 
@@ -134,7 +128,7 @@ func (m *MySQLDestination) WriteBatch(ctx context.Context, batch types.GenericBa
 			}
 			queryBuilder.WriteString("?")
 			
-			// Sanitize value for SQL compatibility (e.g. Map -> JSON string)
+			// Use Sanitizer
 			val := adapter.SanitizeValue(record.Data[col])
 			args = append(args, val)
 		}
