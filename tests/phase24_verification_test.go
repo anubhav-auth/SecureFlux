@@ -125,9 +125,11 @@ func TestPhase24_Verification(t *testing.T) {
 		assert.Contains(t, outputMigrate, "topological", "Help should list strategy options")
 
 		outputAdapters := executeCLI("adapters", "--help")
-		assert.Contains(t, outputAdapters, "List available", "Adapters help should exist")
+		// Cobra uses Long description by default for command-specific help
+		assert.Contains(t, outputAdapters, "Display a list of all", "Adapters help should exist")
 		
 		outputValidate := executeCLI("validate", "--help")
-		assert.Contains(t, outputValidate, "pre-flight validation", "Validate help should exist")
+		// Match the Long description provided in validate.go
+		assert.Contains(t, outputValidate, "Validates connectivity", "Validate help should exist")
 	})
 }
