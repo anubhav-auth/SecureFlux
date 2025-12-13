@@ -11,7 +11,7 @@ var dryRunCmd = &cobra.Command{
 	Short: "Simulate a migration without writing data",
 	Long:  `Performs a dry run of the migration process. Connects to DBs and checks capabilities. (Currently an alias for validate).`,
 	Run: func(cmd *cobra.Command, args []string) {
-		fmt.Println("Starting Dry Run (Simulation Mode)...")
+		fmt.Fprintln(cmd.OutOrStdout(), "Starting Dry Run (Simulation Mode)...")
 		validateCmd.Run(cmd, args)
 	},
 }
