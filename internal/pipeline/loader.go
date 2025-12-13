@@ -1,3 +1,4 @@
+// internal/pipeline/loader.go
 package pipeline
 
 import (
@@ -11,59 +12,64 @@ import (
 )
 
 type Loader struct {
-	adapter      adapter.DBAdapter
+	dest         adapter.DestinationAdapter
 	batchPool    *types.BatchPool
 	dlq          *dlq.DLQWriter
-	errorLimit   float64 // Percentage (0.0 - 1.0)
+	errorLimit   float64
 	totalRows    atomic.Int64
 	failedRows   atomic.Int64
 }
 
-func NewLoader(adapter adapter.DBAdapter, batchPool *types.BatchPool, dlq *dlq.DLQWriter, errorLimit float64) *Loader {
+func NewLoader(dest adapter.DestinationAdapter, batchPool *types.BatchPool, dlq *dlq.DLQWriter, errorLimit float64) *Loader {
 	return &Loader{
-		adapter:    adapter,
+		dest:       dest,
 		batchPool:  batchPool,
 		dlq:        dlq,
 		errorLimit: errorLimit,
 	}
 }
 
-// GetStats returns the current total processed rows and failed rows.
 func (l *Loader) GetStats() (int64, int64) {
 	return l.totalRows.Load(), l.failedRows.Load()
 }
 
-func (l *Loader) Start(ctx context.Context, input <-chan *types.Batch) <-chan error {
+func (l *Loader) Start(ctx context.Context, input <-chan *types.GenericBatch) <-chan error {
 	errCh := make(chan error, 1)
 
 	go func() {
 		defer close(errCh)
 
 		for batch := range input {
-			// Check for upstream fetch errors
-			if batch.Error != nil {
-				errCh <- batch.Error
-				return
-			}
-
-			if len(batch.Rows) > 0 {
-				// Requirement: FR-T03, FR-T04
-				err := l.adapter.InsertBatch(ctx, batch)
+			if len(batch.Records) > 0 {
+				// Universal Adapter Call
+				result, err := l.dest.WriteBatch(ctx, *batch)
+				
 				if err != nil {
-					// Batch failed! Trigger Row-Level Isolation (NFR-R01)
+					// Batch-level failure (e.g., transaction failed)
+					// In v2, WriteBatch handles the attempt. If it returns error, 
+					// it implies the whole batch failed or the adapter requires fallback.
+					// We can implement retry or fallback here.
 					if fallbackErr := l.processFallback(ctx, batch); fallbackErr != nil {
 						errCh <- fallbackErr
 						return
 					}
 				} else {
-					// Success
-					l.totalRows.Add(int64(len(batch.Rows)))
+					// Partial success/failure tracking from result
+					l.totalRows.Add(result.RowsWritten)
+					l.failedRows.Add(result.RowsFailed)
+					
+					// If WriteBatch handled partial failures internally (not supported by all DBs, 
+					// but WriteResult structure implies it), we handle errors here.
+					if len(result.Errors) > 0 {
+						// Log errors or handle specific logic
+						// In MVP v2, usually WriteBatch returns error if transaction failed,
+						// so we hit the 'if err != nil' block above.
+					}
 				}
 			}
 
-			// Check Error Threshold (FR-Q04)
 			if l.checkThreshold() {
-				errCh <- fmt.Errorf("error threshold exceeded: %d failed / %d total", l.failedRows.Load(), l.totalRows.Load())
+				errCh <- fmt.Errorf("error threshold exceeded: %d failed / %d processed", l.failedRows.Load(), l.totalRows.Load()+l.failedRows.Load())
 				return
 			}
 
@@ -74,26 +80,35 @@ func (l *Loader) Start(ctx context.Context, input <-chan *types.Batch) <-chan er
 	return errCh
 }
 
-// processFallback iterates rows individually when a batch fails.
-func (l *Loader) processFallback(ctx context.Context, batch *types.Batch) error {
-	// Temporary batch of size 1 for single inserts
-	singleBatch := &types.Batch{
-		TableName: batch.TableName,
-		Rows:      make([]types.Row, 1),
-	}
+// processFallback handles row-by-row insertion for a failed batch
+func (l *Loader) processFallback(ctx context.Context, batch *types.GenericBatch) error {
+	// Simple fallback: Try to write 1 record at a time using a micro-batch
+	for _, record := range batch.Records {
+		singleRecordBatch := types.GenericBatch{
+			Resource: batch.Resource,
+			Records:  []types.GenericRecord{record},
+		}
 
-	for _, row := range batch.Rows {
-		singleBatch.Rows[0] = row
-
-		// Try insert single row
-		if err := l.adapter.InsertBatch(ctx, singleBatch); err != nil {
+		res, err := l.dest.WriteBatch(ctx, singleRecordBatch)
+		if err != nil || res.RowsFailed > 0 {
 			l.failedRows.Add(1)
-			// Write to DLQ (FR-Q01)
-			if dlqErr := l.dlq.Write(batch.TableName, row, err); dlqErr != nil {
+			
+			// Construct v1-compatible row for DLQ (map[string]interface{})
+			// The DLQ writer expects types.Row, which is map[string]interface{}
+			rowMap := types.Row(record.Data)
+			
+			errToSend := err
+			if len(res.Errors) > 0 {
+				errToSend = res.Errors[0]
+			}
+			if errToSend == nil {
+				errToSend = fmt.Errorf("unknown write error")
+			}
+
+			if dlqErr := l.dlq.Write(batch.Resource, rowMap, errToSend); dlqErr != nil {
 				fmt.Printf("Warning: Failed to write to DLQ: %v\n", dlqErr)
 			}
 		} else {
-			// Only increment success if it actually worked!
 			l.totalRows.Add(1)
 		}
 	}
@@ -101,11 +116,14 @@ func (l *Loader) processFallback(ctx context.Context, batch *types.Batch) error 
 }
 
 func (l *Loader) checkThreshold() bool {
-	total := l.totalRows.Load()
+	success := l.totalRows.Load()
 	failed := l.failedRows.Load()
+	total := success + failed
+	
 	if total == 0 {
 		return false
 	}
+	
 	rate := float64(failed) / float64(total)
 	return rate > l.errorLimit
 }

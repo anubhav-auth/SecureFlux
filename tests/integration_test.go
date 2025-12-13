@@ -1,3 +1,4 @@
+// tests/integration_test.go
 package tests
 
 import (
@@ -7,6 +8,11 @@ import (
 
 	"github.com/anubhav-auth/synq/internal/config"
 	"github.com/anubhav-auth/synq/internal/orchestrator"
+	
+	// Register Adapters for Integration Tests
+	_ "github.com/anubhav-auth/synq/internal/adapter/postgres"
+	_ "github.com/anubhav-auth/synq/internal/adapter/mysql"
+
 	_ "github.com/go-sql-driver/mysql"
 	_ "github.com/jackc/pgx/v5/stdlib" 
 	"github.com/stretchr/testify/assert"
@@ -26,14 +32,13 @@ func TestEndToEndMigration(t *testing.T) {
 	// 2. Define Configuration for the Run
 	cfg := &config.Config{
 		SourceDSN:      SourceDSN,
-		DestDSN:        DestDSN,
+		DestDSN:        "mysql://" + DestDSN, // Add scheme for Orchestrator/Registry
 		BatchSize:      100,
-		Workers:        2,
+		Workers:        1,
 		ErrorThreshold: 0.1, 
 		DLQPath:        "test_failures.jsonl",
 		OutputPath:     "test_report.json",
 		Mappings:       nil, 
-        // FIX: Must enable this for test DSNs to work
         AllowInsecure:  true, 
 	}
 
@@ -45,7 +50,6 @@ func TestEndToEndMigration(t *testing.T) {
 	verifyDestinationData(t)
 }
 
-// [rest of file remains the same: resetDatabases, verifyDestinationData]
 func resetDatabases(t *testing.T) {
 	// --- Setup Source (Postgres) ---
 	srcDB, err := sql.Open("pgx", SourceDSN)
@@ -73,13 +77,10 @@ func resetDatabases(t *testing.T) {
 	require.NoError(t, err)
 
 	// Seed Data
-	// 100 Valid Users
 	_, err = srcDB.Exec(`INSERT INTO users (email, active) SELECT 'user' || generate_series(1, 100) || '@test.com', true`)
 	require.NoError(t, err)
 	
-	// 10 "Poison" Users (Active=False) to test logic if we wanted, 
-	// or duplicate emails to test constraints. Let's insert a duplicate email in batch.
-	// Postgres allows it (no unique constraint here), but MySQL will have one.
+	// Insert duplicate to trigger failure
 	_, err = srcDB.Exec(`INSERT INTO users (email, active) VALUES ('duplicate@test.com', true), ('duplicate@test.com', true)`)
 	require.NoError(t, err)
 
@@ -100,13 +101,13 @@ func resetDatabases(t *testing.T) {
 	_, err = destDB.Exec(`USE dest_db`)
 	require.NoError(t, err)
 
-	// MySQL Schema with Constraints (to trigger failures)
+	// MySQL Schema with Constraints
 	_, err = destDB.Exec(`
 		CREATE TABLE users (
 			id INT PRIMARY KEY,
 			email VARCHAR(255),
 			active TINYINT(1),
-			UNIQUE(email) -- Constraint triggers poison row failure
+			UNIQUE(email)
 		);
 	`)
 	require.NoError(t, err)
@@ -127,17 +128,13 @@ func verifyDestinationData(t *testing.T) {
 	require.NoError(t, err)
 	defer destDB.Close()
 
-	// 1. Verify Users Count
-	// We inserted 100 + 2 users. 
-	// One of the duplicates should fail.
-	// Expected: 101 users.
+	// 1. Verify Users Count (100 unique + 1 successful duplicate = 101)
 	var userCount int
 	err = destDB.QueryRow("SELECT COUNT(*) FROM dest_db.users").Scan(&userCount)
 	require.NoError(t, err)
-	assert.Equal(t, 101, userCount, "Should have 101 users (100 unique + 1 successful duplicate)")
+	assert.Equal(t, 101, userCount, "Should have 101 users")
 
 	// 2. Verify Orders Count
-	// 50 orders, all should succeed as parents exist.
 	var orderCount int
 	err = destDB.QueryRow("SELECT COUNT(*) FROM dest_db.orders").Scan(&orderCount)
 	require.NoError(t, err)

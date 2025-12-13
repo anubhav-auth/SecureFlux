@@ -1,3 +1,4 @@
+// internal/orchestrator/orchestrator.go
 package orchestrator
 
 import (
@@ -11,7 +12,7 @@ import (
 	"github.com/anubhav-auth/synq/internal/dlq"
 	"github.com/anubhav-auth/synq/internal/pipeline"
 	"github.com/anubhav-auth/synq/internal/reporter"
-	"github.com/anubhav-auth/synq/internal/resolver"
+	"github.com/anubhav-auth/synq/internal/strategy"
 	"github.com/anubhav-auth/synq/internal/types"
 	"github.com/rs/zerolog/log"
 )
@@ -31,20 +32,26 @@ func Run(ctx context.Context, cfg *config.Config) error {
 		}
 	}()
 
-	// 1. Initialize Adapters
-	src := adapter.NewPostgresAdapter(cfg.AllowInsecure)
-	if err := src.Open(ctx, cfg.SourceDSN); err != nil {
-		exitCode = 2
-		return fmt.Errorf("failed to open source: %w", err)
-	}
-	defer src.Close(ctx)
+    // Prepare Adapter Options
+    opts := make(map[string]string)
+    if cfg.AllowInsecure {
+        opts["allow_insecure"] = "true"
+    }
 
-	dest := adapter.NewMySQLAdapter(cfg.AllowInsecure)
-	if err := dest.Open(ctx, cfg.DestDSN); err != nil {
-		exitCode = 2
-		return fmt.Errorf("failed to open destination: %w", err)
+	// 1. Initialize Adapters via Registry (v2)
+	src, err := adapter.GetSource(cfg.SourceDSN, opts)
+	if err != nil {
+		exitCode = 6 // Adapter Error
+		return fmt.Errorf("failed to initialize source adapter: %w", err)
 	}
-	defer dest.Close(ctx)
+	defer src.Close()
+
+	dest, err := adapter.GetDestination(cfg.DestDSN, opts)
+	if err != nil {
+		exitCode = 6 // Adapter Error
+		return fmt.Errorf("failed to initialize destination adapter: %w", err)
+	}
+	defer dest.Close()
 
 	// 2. Initialize DLQ
 	dlqWriter, err := dlq.NewDLQWriter(cfg.DLQPath)
@@ -53,64 +60,108 @@ func Run(ctx context.Context, cfg *config.Config) error {
 	}
 	defer dlqWriter.Close()
 
-	// 3. Introspection & Dependency Building
+	// 3. Introspection & Resource Discovery
 	log.Info().Msg("Introspecting schema...")
-	// FIX: Use 'allTables' to avoid variable shadowing later
-	allTables, err := src.GetTables(ctx)
+	resources, err := src.DiscoverResources(ctx)
 	if err != nil {
 		exitCode = 5
-		return fmt.Errorf("failed to get tables: %w", err)
+		return fmt.Errorf("failed to discover resources: %w", err)
 	}
 
-	// FIX: Apply Table Filters (FR-S06)
-	// 'tables' is a NEW variable here
-	tables := filterTables(allTables, cfg.Tables)
-	if len(tables) == 0 {
+	// Extract names for filtering
+	allTableNames := make([]string, len(resources))
+	for i, r := range resources {
+		allTableNames[i] = r.Name
+	}
+
+	// Apply Table Filters
+	selectedNames := filterTables(allTableNames, cfg.Tables)
+	if len(selectedNames) == 0 {
 		log.Warn().Msg("No tables matched the filter criteria.")
 		return nil
 	}
-	log.Info().Int("count", len(tables)).Msg("Tables selected for migration")
+	log.Info().Int("count", len(selectedNames)).Msg("Resources selected for migration")
 
-	dependencies := make(map[string][]string)
-	for _, table := range tables {
-		fks, err := src.GetForeignKeys(ctx, table)
-		if err != nil {
-			return fmt.Errorf("failed to get FKs for table %s: %w", table, err)
+	// Filter resources list to only selected
+	var selectedResources []types.Resource
+	resourceMap := make(map[string]bool)
+	for _, name := range selectedNames {
+		resourceMap[name] = true
+	}
+	for _, r := range resources {
+		if resourceMap[r.Name] {
+			selectedResources = append(selectedResources, r)
 		}
-		var deps []string
-		for _, fk := range fks {
-			deps = append(deps, fk.RefTableName)
-		}
-		dependencies[table] = deps
 	}
 
-	// 4. Resolve Order
-	migrationOrder, err := resolver.ResolveOrder(dependencies)
+	// 4. Capability Check & Dependency Analysis
+	srcCaps := src.Capabilities()
+
+	var dependencies []types.Dependency
+	if srcCaps.HasDependencies {
+		log.Info().Msg("Source supports dependencies, fetching...")
+		allDeps, err := src.GetDependencies(ctx)
+		if err != nil {
+			log.Warn().Err(err).Msg("Failed to get dependencies, proceeding without ordering")
+		} else {
+			// Filter dependencies relevant to selected resources
+			for _, d := range allDeps {
+				if resourceMap[d.From] && resourceMap[d.To] {
+					dependencies = append(dependencies, d)
+				}
+			}
+		}
+	}
+
+	// 5. Select and Execute Strategy
+	stratName := cfg.Strategies.Dependency
+	var strat strategy.DependencyStrategy
+
+	switch stratName {
+	case "explicit":
+		strat = strategy.NewExplicitOrderStrategy(cfg.ResourceOrder)
+	case "auto", "":
+		// Auto-selection based on capabilities and data
+		if len(dependencies) > 0 {
+			strat, _ = strategy.Get("topological")
+			log.Info().Msg("Auto-selected strategy: topological")
+		} else {
+			strat, _ = strategy.Get("alphabetical")
+			log.Info().Msg("Auto-selected strategy: alphabetical")
+		}
+	default:
+		var err error
+		strat, err = strategy.Get(stratName)
+		if err != nil {
+			return fmt.Errorf("invalid dependency strategy: %w", err)
+		}
+	}
+
+	// Validate and Resolve
+	if err := strat.Validate(selectedResources, dependencies); err != nil {
+		return fmt.Errorf("strategy validation failed: %w", err)
+	}
+
+	migrationOrder, err := strat.Resolve(selectedResources, dependencies)
 	if err != nil {
 		exitCode = 4
 		return fmt.Errorf("dependency resolution failed: %w", err)
 	}
-	log.Info().Interface("order", migrationOrder).Msg("Resolved migration order")
+	log.Info().Interface("order", migrationOrder).Str("strategy", strat.Name()).Msg("Resolved migration order")
 
-	// 5. Execute Pipeline
+	// 6. Execute Pipeline
 	batchPool := types.NewBatchPool()
 	transformer := pipeline.NewTransformer(cfg.Mappings, cfg.Workers)
 
-	for _, table := range migrationOrder {
-		// FIX: Reuse 'err' but declare 'totalRows'
-		totalRows, err := src.GetRowCount(ctx, table)
-		if err != nil {
-			log.Warn().Err(err).Str("table", table).Msg("Failed to get total row count; progress ETA disabled")
-			totalRows = -1
-		}
+	for _, resourceName := range migrationOrder {
+		log.Info().Str("resource", resourceName).Msg("Starting resource migration")
 
-		log.Info().Str("table", table).Int64("total_rows", totalRows).Msg("Starting table migration")
-
+		// Construct Pipeline Stages
 		fetcher := pipeline.NewFetcher(src, batchPool, cfg.BatchSize)
 		loader := pipeline.NewLoader(dest, batchPool, dlqWriter, cfg.ErrorThreshold)
 
-		// Pipeline Wiring
-		dataChan := fetcher.Start(ctx, table)
+		// Wiring
+		dataChan := fetcher.Start(ctx, resourceName)
 		transformChan := transformer.Start(ctx, dataChan)
 		errChan := loader.Start(ctx, transformChan)
 
@@ -134,23 +185,12 @@ func Run(ctx context.Context, cfg *config.Config) error {
 					if duration > 0 {
 						rate = float64(processed) / duration
 					}
-
-					etaStr := "N/A"
-					if totalRows > 0 && rate > 0 {
-						remaining := totalRows - processed
-						if remaining < 0 {
-							remaining = 0
-						}
-						secondsRemaining := float64(remaining) / rate
-						etaStr = time.Duration(secondsRemaining * float64(time.Second)).Round(time.Second).String()
-					}
-
+					
 					log.Info().
-						Str("table", table).
+						Str("resource", resourceName).
 						Int64("rows", processed).
 						Float64("rate", rate).
 						Str("elapsed", fmt.Sprintf("%.1fs", duration)).
-						Str("eta", etaStr).
 						Msg("progress")
 				case <-done:
 					return
@@ -159,12 +199,12 @@ func Run(ctx context.Context, cfg *config.Config) error {
 		}()
 
 		// Wait for completion
-		err = <-errChan // FIX: Re-assign to existing 'err' var
+		err = <-errChan
 		close(done)
 
 		processed, failed := loader.GetStats()
 		stat := reporter.TableStat{
-			Name:            table,
+			Name:            resourceName,
 			RowsRead:        processed + failed,
 			RowsWritten:     processed,
 			RowsFailed:      failed,
@@ -174,14 +214,15 @@ func Run(ctx context.Context, cfg *config.Config) error {
 
 		if err != nil {
 			exitCode = 3
-			return fmt.Errorf("migration failed for table %s: %w", table, err)
+			log.Error().Err(err).Str("resource", resourceName).Msg("Migration failed for resource")
+			return fmt.Errorf("migration failed for %s: %w", resourceName, err)
 		}
 
 		log.Info().
-			Str("table", table).
+			Str("resource", resourceName).
 			Int64("written", processed).
 			Int64("failed", failed).
-			Msg("Table migration completed")
+			Msg("Resource migration completed")
 	}
 
 	log.Info().Msg("Full migration successful")
@@ -207,7 +248,6 @@ func filterTables(allTables []string, filter config.TableFilter) []string {
 			}
 		}
 	} else {
-		// Default to all tables
 		selected = allTables
 	}
 
