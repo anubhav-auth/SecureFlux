@@ -29,17 +29,6 @@ func NewPostgresSource() *PostgresSource {
 	}
 }
 
-func init() {
-	adapter.RegisterSource("postgres", "PostgreSQL", func(cfg adapter.AdapterConfig) (adapter.SourceAdapter, error) {
-		src := NewPostgresSource()
-		// Parse options if needed
-		if val, ok := cfg.Options["allow_insecure"]; ok && val == "true" {
-			src.allowInsecure = true
-		}
-		return src, src.Connect(context.Background(), cfg)
-	})
-}
-
 func (p *PostgresSource) Capabilities() adapter.SourceCapabilities {
 	return adapter.SourceCapabilities{
 		HasSchema:            true,
