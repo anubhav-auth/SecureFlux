@@ -24,10 +24,6 @@ type MySQLSource struct {
 // Ensure interface compliance
 var _ adapter.SourceAdapter = (*MySQLSource)(nil)
 
-func init() {
-	adapter.RegisterSource("mysql", "MySQL", NewMySQLSourceFactory)
-}
-
 func NewMySQLSourceFactory(cfg adapter.AdapterConfig) (adapter.SourceAdapter, error) {
 	src := &MySQLSource{
 		batchPool: types.NewBatchPool(),
