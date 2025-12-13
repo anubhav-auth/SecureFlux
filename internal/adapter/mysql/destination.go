@@ -1,4 +1,3 @@
-// internal/adapter/mysql/destination.go
 package mysql
 
 import (
@@ -38,7 +37,7 @@ func NewMySQLDestinationFactory(cfg adapter.AdapterConfig) (adapter.DestinationA
 func (m *MySQLDestination) Connect(ctx context.Context, cfg adapter.AdapterConfig) error {
 	dsn := cfg.DSN
 	
-	// Security check (mirrors v1 logic)
+	// Security check
 	if !m.allowInsecure {
 		hasTLS := strings.Contains(dsn, "tls=")
 		tlsDisabled := strings.Contains(dsn, "tls=false")
@@ -47,8 +46,6 @@ func (m *MySQLDestination) Connect(ctx context.Context, cfg adapter.AdapterConfi
 		}
 	}
 
-	// Strip scheme if present (e.g., "mysql://user:pass@tcp...")
-	// The driver expects "user:pass@tcp..."
 	if strings.HasPrefix(dsn, "mysql://") {
 		dsn = strings.TrimPrefix(dsn, "mysql://")
 	}
@@ -75,7 +72,6 @@ func (m *MySQLDestination) Close() error {
 }
 
 func (m *MySQLDestination) ValidateResource(ctx context.Context, resource string, schema *types.Schema) error {
-	// Simple check: does the table exist?
 	query := `
 		SELECT COUNT(*) 
 		FROM information_schema.tables 
@@ -94,7 +90,6 @@ func (m *MySQLDestination) ValidateResource(ctx context.Context, resource string
 }
 
 func (m *MySQLDestination) PrepareResource(ctx context.Context, resource string, schema *types.Schema) error {
-	// v2.0: No-op (Schema creation not supported in MVP v2, user must pre-create)
 	return nil
 }
 
@@ -103,22 +98,18 @@ func (m *MySQLDestination) WriteBatch(ctx context.Context, batch types.GenericBa
 		return &adapter.WriteResult{}, nil
 	}
 
-	// Begin Transaction
 	tx, err := m.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to begin transaction: %w", err)
 	}
-	// Defer rollback in case of panic or error return; Commit will override this
 	defer tx.Rollback()
 
-	// 1. Extract Columns from first record (assuming uniform batch)
 	firstData := batch.Records[0].Data
 	cols := make([]string, 0, len(firstData))
 	for k := range firstData {
 		cols = append(cols, k)
 	}
 
-	// 2. Build Query
 	var queryBuilder strings.Builder
 	queryBuilder.WriteString(fmt.Sprintf("INSERT INTO %s (", batch.Resource))
 	
@@ -143,17 +134,15 @@ func (m *MySQLDestination) WriteBatch(ctx context.Context, batch types.GenericBa
 			}
 			queryBuilder.WriteString("?")
 			
-			// Handle potential missing keys in subsequent records (though unlikely in batches)
-			val := record.Data[col]
+			// Sanitize value for SQL compatibility (e.g. Map -> JSON string)
+			val := adapter.SanitizeValue(record.Data[col])
 			args = append(args, val)
 		}
 		queryBuilder.WriteString(")")
 	}
 
-	// 3. Execute
 	_, err = tx.ExecContext(ctx, queryBuilder.String(), args...)
 	if err != nil {
-		// Transaction failed; entire batch failed
 		return &adapter.WriteResult{
 			RowsWritten: 0,
 			RowsFailed:  int64(len(batch.Records)),
