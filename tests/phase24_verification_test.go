@@ -11,6 +11,12 @@ import (
 	"github.com/anubhav-auth/synq/internal/types"
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
+
+	// Import real adapters to register them
+	_ "github.com/anubhav-auth/synq/internal/adapter/postgres"
+	_ "github.com/anubhav-auth/synq/internal/adapter/mysql"
+	_ "github.com/anubhav-auth/synq/internal/adapter/sqlite"
+	_ "github.com/anubhav-auth/synq/internal/adapter/mongodb"
 )
 
 // --- Mock Infrastructure for CLI Testing ---
@@ -28,7 +34,6 @@ func (m *MockAdapter) GetResourceSchema(ctx context.Context, resource string) (*
 	return nil, nil
 }
 func (m *MockAdapter) GetDependencies(ctx context.Context) ([]types.Dependency, error) {
-	// Return a dependency to test topological sort selection
 	if m.caps.HasDependencies {
 		return []types.Dependency{{From: "table1", To: "table2"}}, nil
 	}
@@ -39,7 +44,6 @@ func (m *MockAdapter) StreamBatches(ctx context.Context, resource string, batchS
 }
 func (m *MockAdapter) Capabilities() adapter.SourceCapabilities { return m.caps }
 
-// Destination Mock
 type MockDestAdapter struct {
 	caps adapter.DestinationCapabilities
 }
@@ -59,19 +63,16 @@ func (m *MockDestAdapter) Commit(ctx context.Context) error { return nil }
 func (m *MockDestAdapter) Capabilities() adapter.DestinationCapabilities { return m.caps }
 
 func registerMocks() {
-	// Register a schema-less source (like MongoDB)
 	srcCaps := adapter.SourceCapabilities{HasSchema: false, HasDependencies: false}
 	adapter.RegisterSource("mock-nosql", "Mock NoSQL", srcCaps, func(cfg adapter.AdapterConfig) (adapter.SourceAdapter, error) {
 		return &MockAdapter{caps: srcCaps}, nil
 	})
 
-	// Register a schema-required destination (like MySQL)
 	destCaps := adapter.DestinationCapabilities{RequiresSchema: true, SupportsTransactions: true}
 	adapter.RegisterDestination("mock-sql", "Mock SQL", destCaps, func(cfg adapter.AdapterConfig) (adapter.DestinationAdapter, error) {
 		return &MockDestAdapter{caps: destCaps}, nil
 	})
 	
-	// Register a dependency-heavy source (like Postgres)
 	depCaps := adapter.SourceCapabilities{HasSchema: true, HasDependencies: true}
 	adapter.RegisterSource("mock-dep", "Mock Dep", depCaps, func(cfg adapter.AdapterConfig) (adapter.SourceAdapter, error) {
 		return &MockAdapter{caps: depCaps}, nil
@@ -84,65 +85,48 @@ func executeCLI(args ...string) string {
 	cmd.SetOut(buf)
 	cmd.SetErr(buf)
 	cmd.SetArgs(args)
-	// Reset Viper to avoid pollution between tests
 	viper.Reset()
 	cmd.Execute()
 	return buf.String()
 }
 
-// --- Verification Tests ---
-
 func TestPhase24_Verification(t *testing.T) {
 	registerMocks()
 
-	// 1. Verify: synq adapters lists all registered adapters
 	t.Run("Verify_Adapters_List", func(t *testing.T) {
 		output := executeCLI("adapters")
-		
-		// Check standard adapters
 		assert.Contains(t, output, "postgres://", "Should list postgres")
 		assert.Contains(t, output, "mysql://", "Should list mysql")
 		assert.Contains(t, output, "sqlite://", "Should list sqlite")
 		assert.Contains(t, output, "mongodb://", "Should list mongodb")
-		
-		// Check our mocks
 		assert.Contains(t, output, "mock-nosql://", "Should list mock source")
 	})
 
-	// 2. Verify: synq validate correctly identifies compatibility issues
 	t.Run("Verify_Validate_Compatibility", func(t *testing.T) {
-		// Scenario: Schema-less source -> Schema-required dest
-		// Should trigger warning defined in capabilities.go
 		output := executeCLI("validate", "--source", "mock-nosql://src", "--dest", "mock-sql://dest")
-		
 		assert.Contains(t, output, "Compatibility Analysis")
 		assert.Contains(t, output, "[WARNING]", "Should detect compatibility warning")
 		assert.Contains(t, output, "schema-less", "Should identify schema mismatch")
 	})
 
-	// 3. Verify: --strategy flag correctly overrides automatic selection
 	t.Run("Verify_Strategy_Override", func(t *testing.T) {
-		// Case A: Default behavior (Mock Dep has dependencies -> Auto should be topological)
+		// Case A: Default (Auto) -> topological
 		outputAuto := executeCLI("validate", "--source", "mock-dep://src", "--dest", "mock-sql://dest")
 		assert.Contains(t, outputAuto, "Dependency Strategy: topological")
 
-		// Case B: Manual override to alphabetical
+		// Case B: Override -> alphabetical
 		outputOverride := executeCLI("validate", "--source", "mock-dep://src", "--dest", "mock-sql://dest", "--strategy", "alphabetical")
 		assert.Contains(t, outputOverride, "Dependency Strategy: alphabetical")
 	})
 
-	// 4. Verify: Help text is accurate and complete
 	t.Run("Verify_Help_Text", func(t *testing.T) {
-		// Check migrate help for new flags
 		outputMigrate := executeCLI("migrate", "--help")
 		assert.Contains(t, outputMigrate, "--strategy", "Migrate help should list --strategy")
 		assert.Contains(t, outputMigrate, "topological", "Help should list strategy options")
 
-		// Check adapters help
 		outputAdapters := executeCLI("adapters", "--help")
 		assert.Contains(t, outputAdapters, "List available", "Adapters help should exist")
 		
-		// Check validate help
 		outputValidate := executeCLI("validate", "--help")
 		assert.Contains(t, outputValidate, "pre-flight validation", "Validate help should exist")
 	})
