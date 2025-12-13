@@ -19,12 +19,12 @@ var adaptersCmd = &cobra.Command{
 		infos := adapter.ListAdapters()
 
 		if len(infos) == 0 {
-			fmt.Println("No adapters registered.")
+			fmt.Fprintln(cmd.OutOrStdout(), "No adapters registered.")
 			return
 		}
 
-		// Format output as a table
-		w := tabwriter.NewWriter(os.Stdout, 0, 0, 3, ' ', 0)
+		// Format output as a table using the command's output stream
+		w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 3, ' ', 0)
 		fmt.Fprintln(w, "SCHEME\tNAME\tROLES")
 		fmt.Fprintln(w, "------\t----\t-----")
 
@@ -41,34 +41,35 @@ var adaptersInfoCmd = &cobra.Command{
 	Short: "Show details for a specific adapter",
 	Args:  cobra.ExactArgs(1),
 	Run: func(cmd *cobra.Command, args []string) {
+		out := cmd.OutOrStdout()
 		scheme := strings.TrimSuffix(args[0], "://")
 		info, ok := adapter.GetAdapterInfo(scheme)
 		if !ok {
-			fmt.Printf("Error: Adapter '%s' not found.\n", scheme)
+			fmt.Fprintf(out, "Error: Adapter '%s' not found.\n", scheme)
 			os.Exit(1)
 		}
 
-		fmt.Printf("\n%s Adapter\n", info.Name)
-		fmt.Println(strings.Repeat("-", len(info.Name)+8))
-		fmt.Printf("Roles: %s\n\n", strings.Join(info.Roles, ", "))
+		fmt.Fprintf(out, "\n%s Adapter\n", info.Name)
+		fmt.Fprintln(out, strings.Repeat("-", len(info.Name)+8))
+		fmt.Fprintf(out, "Roles: %s\n\n", strings.Join(info.Roles, ", "))
 
 		if info.SourceCaps != nil {
-			fmt.Println("Source Capabilities:")
-			fmt.Printf("  - Schema Discovery: %v\n", boolYesNo(info.SourceCaps.HasSchema))
-			fmt.Printf("  - Dependency Detection: %v\n", boolYesNo(info.SourceCaps.HasDependencies))
-			fmt.Printf("  - Cursor Support: %v\n", boolYesNo(info.SourceCaps.SupportsCursors))
-			fmt.Printf("  - Parallel Read: %v\n", boolYesNo(info.SourceCaps.SupportsParallelRead))
-			fmt.Println("")
+			fmt.Fprintln(out, "Source Capabilities:")
+			fmt.Fprintf(out, "  - Schema Discovery: %v\n", boolYesNo(info.SourceCaps.HasSchema))
+			fmt.Fprintf(out, "  - Dependency Detection: %v\n", boolYesNo(info.SourceCaps.HasDependencies))
+			fmt.Fprintf(out, "  - Cursor Support: %v\n", boolYesNo(info.SourceCaps.SupportsCursors))
+			fmt.Fprintf(out, "  - Parallel Read: %v\n", boolYesNo(info.SourceCaps.SupportsParallelRead))
+			fmt.Fprintln(out, "")
 		}
 
 		if info.DestCaps != nil {
-			fmt.Println("Destination Capabilities:")
-			fmt.Printf("  - Requires Schema: %v\n", boolYesNo(info.DestCaps.RequiresSchema))
-			fmt.Printf("  - Transactions: %v\n", boolYesNo(info.DestCaps.SupportsTransactions))
-			fmt.Printf("  - Bulk Insert: %v\n", boolYesNo(info.DestCaps.SupportsBulkInsert))
-			fmt.Printf("  - Upsert: %v\n", boolYesNo(info.DestCaps.SupportsUpsert))
-			fmt.Printf("  - Schema Creation: %v\n", boolYesNo(info.DestCaps.SupportsSchemaCreation))
-			fmt.Println("")
+			fmt.Fprintln(out, "Destination Capabilities:")
+			fmt.Fprintf(out, "  - Requires Schema: %v\n", boolYesNo(info.DestCaps.RequiresSchema))
+			fmt.Fprintf(out, "  - Transactions: %v\n", boolYesNo(info.DestCaps.SupportsTransactions))
+			fmt.Fprintf(out, "  - Bulk Insert: %v\n", boolYesNo(info.DestCaps.SupportsBulkInsert))
+			fmt.Fprintf(out, "  - Upsert: %v\n", boolYesNo(info.DestCaps.SupportsUpsert))
+			fmt.Fprintf(out, "  - Schema Creation: %v\n", boolYesNo(info.DestCaps.SupportsSchemaCreation))
+			fmt.Fprintln(out, "")
 		}
 	},
 }
