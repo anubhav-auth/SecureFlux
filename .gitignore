@@ -126,3 +126,4 @@ Code snippet
 
 # Ignore all DLQ files
 *.jsonl
+*.db
