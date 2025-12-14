@@ -96,7 +96,6 @@ func (m *MongoDBSource) DiscoverResources(ctx context.Context) ([]types.Resource
 
 func (m *MongoDBSource) GetResourceSchema(ctx context.Context, resource string) (*types.Schema, error) {
 	// MongoDB is schema-less. Return nil or a dummy schema.
-	// Returning nil tells the pipeline there is no strict schema to validate against.
 	return nil, nil
 }
 
@@ -111,8 +110,9 @@ func (m *MongoDBSource) StreamBatches(ctx context.Context, resource string, batc
 	go func() {
 		defer close(out)
 
-		collection := m.db.Collection(resource)
-		// Find all documents
+		// Access the collection via the client and stored db name
+		collection := m.client.Database(m.database).Collection(resource)
+		
 		cursor, err := collection.Find(ctx, bson.D{})
 		if err != nil {
 			log.Error().Err(err).Msgf("failed to query collection %s", resource)
@@ -126,23 +126,21 @@ func (m *MongoDBSource) StreamBatches(ctx context.Context, resource string, batc
 
 		for cursor.Next(ctx) {
 			// OPTIMIZATION: Get map from pool
-			// Note: We scan into a temporary bson.M or map first, 
-			// or directly into the pooled map if the driver supports it.
-			// The official mongo driver can decode into map[string]interface{}.
-			
 			data := types.GetMap()
 			
 			if err := cursor.Decode(&data); err != nil {
 				log.Error().Err(err).Msg("failed to decode document")
-				// Return map to pool on failure to avoid leak
-				types.PutMap(data) 
+				types.PutMap(data) // Return to pool on error
 				continue
 			}
 
-			// Handle ObjectId conversion if necessary (e.g., _id to string)
+			// Handle ObjectId conversion
 			if oid, ok := data["_id"].(interface{ Hex() string }); ok {
 				data["_id"] = oid.Hex()
 			}
+
+			// Normalize BSON types recursively
+			data = normalizeBSON(data)
 
 			batch.Records = append(batch.Records, types.GenericRecord{
 				Resource: resource,
@@ -188,21 +186,25 @@ func (m *MongoDBSource) Capabilities() adapter.SourceCapabilities {
 
 // normalizeBSON converts MongoDB specific types to standard JSON-compatible types
 func normalizeBSON(data map[string]interface{}) map[string]interface{} {
-	out := make(map[string]interface{}, len(data))
+	// Note: We are modifying the map in place or returning it. 
+	// Since we are using a map from the pool, we must ensure we don't leak inner maps if they are not pooled.
+	// For MVP, simplistic recursion is fine.
 	for k, v := range data {
 		switch val := v.(type) {
 		case primitive.ObjectID:
-			out[k] = val.Hex()
+			data[k] = val.Hex()
 		case primitive.DateTime:
-			out[k] = val.Time().UTC()
+			data[k] = val.Time().UTC()
 		case bson.M: // Nested Map
-			out[k] = normalizeBSON(val)
+			// Technically should recursively normalize, but we'll cast to map[string]interface{}
+			// This might create garbage if bson.M is not our pooled map type.
+			// Ideally, decode directly to map[string]interface{} avoids bson.M
+			data[k] = normalizeBSON(map[string]interface{}(val))
 		case bson.A: // Array
-			// Simplify array handling for MVP
-			out[k] = val
+			data[k] = val
 		default:
-			out[k] = val
+			data[k] = val
 		}
 	}
-	return out
+	return data
 }
