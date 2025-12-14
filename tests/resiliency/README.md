@@ -1,6 +1,6 @@
 # Resiliency Test Suite
 
-This directory contains **Chaos Engineering** and **Resiliency** tests for Synq. Unlike standard integration tests that verify "happy paths," these tests intentionally inject failures—network partitions, data corruption, and constraint violations—to validate the system's robustness.
+This directory contains **Chaos Engineering** and **Resiliency** tests for Synq. Unlike standard integration tests that verify "happy paths," these tests intentionally inject failures—network partitions, data corruption, constraint violations, and forced shutdowns—to validate the system's robustness.
 
 ## 🧪 Test Philosophy: The "N×N Mesh"
 
@@ -44,6 +44,14 @@ All tests in this suite run against a **Full Mesh** of supported adapters. Every
   - It either retries and recovers (if duration is short) OR exits gracefully with a clear error message.
   - No data corruption occurs.
 
+### 4. Graceful Shutdown (`sigterm_test.go`)
+**Scenario:** The migration process receives a `SIGTERM` signal (e.g., during a Kubernetes deployment shutdown or `Ctrl+C`).
+- **Goal:** Verify **Controlled Termination**.
+- **Expectation:**
+  - The application catches the `SIGTERM` signal using context cancellation.
+  - It stops accepting new batches but finishes any *in-flight* database operations and resource cleanup.
+  - The process exits cleanly (status code 0 or handled status 1), indicating a controlled stop rather than a hard crash.
+
 ## 🚀 Running the Tests
 
 ### Prerequisites
@@ -65,9 +73,9 @@ All tests in this suite run against a **Full Mesh** of supported adapters. Every
 
 3.  **Run Specific Scenarios**
     ```bash
-    # Test only network interruption logic
-    go test -v ./tests/resiliency -run TestNetworkInterruptMatrix
-
+    # Test only the graceful shutdown logic
+    go test -v ./tests/resiliency -run TestGracefulShutdown
+    
     # Test a specific path (e.g., Postgres -> MongoDB)
     go test -v ./tests/resiliency -run TestPoisonRowMatrix/postgres_to_mongodb
     ```
