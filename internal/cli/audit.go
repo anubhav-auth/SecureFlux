@@ -16,11 +16,15 @@ var auditCmd = &cobra.Command{
 	Short: "Scan source database for PII",
 	Long:  `Runs a read-only scan of the source database to identify potential PII (Emails, Credit Cards, SSNs). Works with any supported source adapter.`,
 	Run: func(cmd *cobra.Command, args []string) {
-		// 1. Setup Logging
-		// Uses setupLogger from migrate.go
+		// 1. Bind Flags to Viper (Crucial Step!)
+		viper.BindPFlag("source", cmd.Flags().Lookup("source"))
+		viper.BindPFlag("allow_insecure", cmd.Flags().Lookup("allow-insecure"))
+
+		// 2. Setup Logging
+		// Uses the shared setupLogger from migrate.go (same package)
 		setupLogger(viper.GetString("log_level"))
 
-		// 2. Configuration
+		// 3. Configuration
 		sourceDSN := viper.GetString("source")
 		if sourceDSN == "" {
 			log.Fatal().Msg("Source DSN is required")
@@ -32,7 +36,7 @@ var auditCmd = &cobra.Command{
 			opts["allow_insecure"] = "true"
 		}
 
-		// 3. Initialize Source Adapter (Hub-and-Spoke)
+		// 4. Initialize Source Adapter (Hub-and-Spoke)
 		src, err := adapter.GetSource(sourceDSN, opts)
 		if err != nil {
 			log.Fatal().Err(err).Msg("Failed to initialize source adapter")
@@ -41,13 +45,13 @@ var auditCmd = &cobra.Command{
 
 		log.Info().Str("adapter", fmt.Sprintf("%T", src)).Msg("Starting Audit Scan")
 
-		// 4. Run Inspector
+		// 5. Run Inspector
 		inspector := audit.NewInspector(src, maskDSN(sourceDSN))
 		if err := inspector.Run(context.Background()); err != nil {
 			log.Fatal().Err(err).Msg("Audit failed")
 		}
 
-		// 5. Generate Report
+		// 6. Generate Report
 		outPath := "audit_report.json"
 		if err := inspector.SaveReport(outPath); err != nil {
 			log.Fatal().Err(err).Msg("Failed to save audit report")
@@ -63,8 +67,6 @@ func init() {
 	auditCmd.Flags().Bool("allow-insecure", false, "Allow non-TLS database connections")
 }
 
-// maskDSN is likely not in migrate.go, so we keep it here.
-// If it creates a conflict later, we can move it to a shared util.
 func maskDSN(dsn string) string {
 	return "[REDACTED]"
 }
