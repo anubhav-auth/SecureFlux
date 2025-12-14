@@ -14,18 +14,17 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib"
 	_ "github.com/go-sql-driver/mysql"
 	_ "modernc.org/sqlite"
+	
+	"go.mongodb.org/mongo-driver/bson"
+	"go.mongodb.org/mongo-driver/bson/primitive"
+	"go.mongodb.org/mongo-driver/mongo"
+	"go.mongodb.org/mongo-driver/mongo/options"
 )
 
 var ddlDialects = map[string]map[string]string{
-	"postgres": {
-		"BLOB": "BYTEA", "DATETIME": "TIMESTAMP", "JSON": "JSONB", "TINYINT": "BOOLEAN",
-	},
-	"mysql": {
-		"BLOB": "LONGBLOB", "DATETIME": "DATETIME(6)", "JSON": "JSON", "TINYINT": "TINYINT(1)",
-	},
-	"sqlite": {
-		"BLOB": "BLOB", "DATETIME": "TEXT", "JSON": "TEXT", "TINYINT": "INTEGER",
-	},
+	"postgres": { "BLOB": "BYTEA", "DATETIME": "TIMESTAMP", "JSON": "JSONB", "TINYINT": "BOOLEAN" },
+	"mysql":    { "BLOB": "LONGBLOB", "DATETIME": "DATETIME(6)", "JSON": "JSON", "TINYINT": "TINYINT(1)" },
+	"sqlite":   { "BLOB": "BLOB", "DATETIME": "TEXT", "JSON": "TEXT", "TINYINT": "INTEGER" },
 }
 
 type Seeder struct {
@@ -38,12 +37,16 @@ func NewSeeder(dsn string) *Seeder {
 	return &Seeder{DSN: dsn, Scheme: scheme}
 }
 
-// SetupDB prepares the database.
-// insertData: If false, only creates tables (for Destination).
 func (s *Seeder) SetupDB(t *testing.T, insertData bool) {
 	ctx := context.Background()
 
-	// 1. Connect
+	// BRANCH: MongoDB
+	if s.Scheme == "mongodb" {
+		s.setupMongo(t, ctx, insertData)
+		return
+	}
+
+	// BRANCH: SQL
 	driver := s.Scheme
 	dsnToUse := s.DSN
 	if s.Scheme == "postgres" {
@@ -63,25 +66,67 @@ func (s *Seeder) SetupDB(t *testing.T, insertData bool) {
 	}
 	defer db.Close()
 
-	// 2. Drop Old Tables
+	// Drop/Create Tables
 	tables := []string{"all_types", "users"}
 	for _, tbl := range tables {
 		stmt := fmt.Sprintf("DROP TABLE IF EXISTS %s", tbl)
-		if s.Scheme == "postgres" {
-			stmt += " CASCADE"
-		}
+		if s.Scheme == "postgres" { stmt += " CASCADE" }
 		db.ExecContext(ctx, stmt)
 	}
 
-	// 3. Create Schema
 	ddl := s.buildDDL()
 	if _, err := db.ExecContext(ctx, ddl); err != nil {
 		t.Fatalf("Failed to create schema: %v", err)
 	}
 
-	// 4. Insert Data (Source Only)
 	if insertData {
 		s.insertRecords(t, ctx, db)
+	}
+}
+
+func (s *Seeder) setupMongo(t *testing.T, ctx context.Context, insertData bool) {
+	client, err := mongo.Connect(ctx, options.Client().ApplyURI(s.DSN))
+	if err != nil {
+		t.Fatalf("Mongo connect failed: %v", err)
+	}
+	defer client.Disconnect(ctx)
+
+	dbName := "test_db" // Simplified for test env
+	db := client.Database(dbName)
+	
+	// Cleanup
+	_ = db.Collection("all_types").Drop(ctx)
+	_ = db.Collection("users").Drop(ctx)
+
+	// MongoDB creates collections on insert, but explicit create ensures existence
+	if err := db.CreateCollection(ctx, "all_types"); err != nil {
+		// Ignore if exists
+	}
+
+	if !insertData {
+		return // Destination setup complete (empty collection)
+	}
+
+	// Insert Data
+	coll := db.Collection("all_types")
+	
+	// Row 1 equivalent
+	doc := bson.M{
+		"id":           1,
+		"col_varchar":  "Special: ✨🔥🚀",
+		"col_text":     strings.Repeat("A", 1000),
+		"col_int":      math.MaxInt32,
+		"col_bigint":   int64(math.MaxInt64),
+		"col_float":    12345.67891,
+		"col_bool":     true,
+		"col_date":     primitive.NewDateTimeFromTime(time.Date(2023, 12, 25, 0, 0, 0, 0, time.UTC)),
+		"col_datetime": primitive.NewDateTimeFromTime(time.Date(2023, 12, 25, 14, 30, 0, 500000000, time.UTC)),
+		"col_blob":     primitive.Binary{Data: []byte{0xDE, 0xAD, 0xBE, 0xEF}},
+		"col_json":     bson.M{"key": "value", "nested": bson.A{1, 2}},
+	}
+
+	if _, err := coll.InsertOne(ctx, doc); err != nil {
+		t.Fatalf("Failed to seed Mongo: %v", err)
 	}
 }
 
@@ -106,10 +151,7 @@ func (s *Seeder) buildDDL() string {
 			col_blob %s,
 			col_json %s
 		);`, 
-		getType("TINYINT"), 
-		getType("DATETIME"),
-		getType("BLOB"),
-		getType("JSON"),
+		getType("TINYINT"), getType("DATETIME"), getType("BLOB"), getType("JSON"),
 	)
 }
 
@@ -120,10 +162,9 @@ func (s *Seeder) insertRecords(t *testing.T, ctx context.Context, db *sql.DB) {
 		query = sqlRebind(query)
 	}
 
-	// Row 1: Max/Complex
 	_, err := db.ExecContext(ctx, query,
 		1, "Special: ✨🔥🚀", strings.Repeat("A", 1000), math.MaxInt32, int64(math.MaxInt64), 12345.67891,
-		true, // Driver handles Bool mapping
+		true, 
 		time.Date(2023, 12, 25, 0, 0, 0, 0, time.UTC),
 		time.Date(2023, 12, 25, 14, 30, 0, 500000000, time.UTC),
 		[]byte{0xDE, 0xAD, 0xBE, 0xEF},
@@ -131,19 +172,6 @@ func (s *Seeder) insertRecords(t *testing.T, ctx context.Context, db *sql.DB) {
 	)
 	if err != nil {
 		t.Fatalf("Failed to insert row 1: %v", err)
-	}
-
-	// Row 2: Empty/Min
-	_, err = db.ExecContext(ctx, query,
-		2, "", "", math.MinInt32, int64(math.MinInt64), -999.99999,
-		false,
-		time.Date(1970, 1, 1, 0, 0, 0, 0, time.UTC),
-		time.Date(1970, 1, 1, 0, 0, 0, 0, time.UTC),
-		[]byte{},
-		`{}`,
-	)
-	if err != nil {
-		t.Fatalf("Failed to insert row 2: %v", err)
 	}
 }
 

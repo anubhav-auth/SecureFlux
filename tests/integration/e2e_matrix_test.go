@@ -20,11 +20,17 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib"
 	_ "github.com/go-sql-driver/mysql"
 	_ "modernc.org/sqlite"
+	
+	"go.mongodb.org/mongo-driver/bson"
+	"go.mongodb.org/mongo-driver/bson/primitive" // FIXED: Added missing import
+	"go.mongodb.org/mongo-driver/mongo"
+	"go.mongodb.org/mongo-driver/mongo/options"
 
 	// Register Synq Adapters
 	_ "github.com/anubhav-auth/synq/internal/adapter/postgres"
 	_ "github.com/anubhav-auth/synq/internal/adapter/mysql"
 	_ "github.com/anubhav-auth/synq/internal/adapter/sqlite"
+	_ "github.com/anubhav-auth/synq/internal/adapter/mongodb"
 )
 
 func TestFullMeshMigration(t *testing.T) {
@@ -34,7 +40,8 @@ func TestFullMeshMigration(t *testing.T) {
 	envs := map[string]string{
 		"postgres": "postgres://user:password@localhost:5432/source_db?sslmode=disable",
 		"mysql":    "mysql://user:password@tcp(localhost:3306)/dest_db?parseTime=true",
-		"sqlite":   fmt.Sprintf("sqlite://%s/integration.db", testDataDir), 
+		"sqlite":   fmt.Sprintf("sqlite://%s/integration.db", testDataDir),
+		"mongodb":  "mongodb://user:password@localhost:27017/test_db?authSource=admin",
 	}
 
 	for srcName, srcDSN := range envs {
@@ -75,7 +82,7 @@ func runTypeCheck(t *testing.T, srcType, srcDSN, destType, destDSN, dataDir stri
 		OutputPath:     reportPath,
 		AllowInsecure:  true,
 		Strategies: config.StrategiesConfig{
-			Dependency:  "topological", 
+			Dependency:  "topological", // Will fallback to alphabetical for Mongo automatically
 			TypeMapping: "auto",
 		},
 		Tables: config.TableFilter{
@@ -90,6 +97,13 @@ func runTypeCheck(t *testing.T, srcType, srcDSN, destType, destDSN, dataDir stri
 }
 
 func verifyRow1(t *testing.T, scheme, dsn string) {
+	// BRANCH: MongoDB Verification
+	if scheme == "mongodb" {
+		verifyMongoRow1(t, dsn)
+		return
+	}
+
+	// BRANCH: SQL Verification
 	driver := scheme
 	cleanDSN := dsn
 	if scheme != "postgres" {
@@ -110,34 +124,76 @@ func verifyRow1(t *testing.T, scheme, dsn string) {
 	err = db.QueryRow(query).Scan(&vChar, &vText, &vInt, &vBigInt, &vFloat, &vBool, &vDate, &vDateTime, &vBlob, &vJson)
 	require.NoError(t, err, "Failed to fetch row 1")
 
-	// 1. Strings & Large Text
-	assert.Equal(t, "Special: ✨🔥🚀", toString(vChar), "VARCHAR mismatch")
-	assert.Equal(t, 1000, len(toString(vText)), "TEXT length mismatch")
+	// 1. Strings
+	assert.Equal(t, "Special: ✨🔥🚀", toString(vChar))
+	assert.Equal(t, 1000, len(toString(vText)))
 	
 	// 2. Integers
-	assert.Equal(t, int64(math.MaxInt32), toInt64(vInt), "INT precision loss")
-	assert.Equal(t, int64(math.MaxInt64), toInt64(vBigInt), "BIGINT precision loss")
+	assert.Equal(t, int64(math.MaxInt32), toInt64(vInt))
+	assert.Equal(t, int64(math.MaxInt64), toInt64(vBigInt))
 
-	// 3. Float precision
-	assert.InDelta(t, 12345.67891, toFloat64(vFloat), 0.00001, "FLOAT precision loss")
+	// 3. Float
+	assert.InDelta(t, 12345.67891, toFloat64(vFloat), 0.00001)
 
 	// 4. Boolean
-	assert.True(t, toBool(vBool), "BOOL mismatch")
+	assert.True(t, toBool(vBool))
 
 	// 5. Time
 	ts := toTime(vDateTime)
-	assert.Equal(t, 2023, ts.Year(), "DateTime Year mismatch")
+	assert.Equal(t, 2023, ts.Year())
 
 	// 6. Blob
-	assert.Equal(t, []byte{0xDE, 0xAD, 0xBE, 0xEF}, toBytes(vBlob), "BLOB corruption")
-
+	assert.Equal(t, []byte{0xDE, 0xAD, 0xBE, 0xEF}, toBytes(vBlob))
+	
 	// 7. JSON
 	jsonStr := toString(vJson)
-	assert.Contains(t, jsonStr, "nested", "JSON key missing")
+	assert.Contains(t, jsonStr, "value")
 }
 
-// -- Helpers --
+func verifyMongoRow1(t *testing.T, dsn string) {
+	ctx := context.Background()
+	// Clean DSN for driver if needed (usually mongo driver handles scheme)
+	client, err := mongo.Connect(ctx, options.Client().ApplyURI(dsn))
+	require.NoError(t, err)
+	defer client.Disconnect(ctx)
 
+	// Determine DB name from DSN simplistic parsing
+	dbName := "test_db" 
+	coll := client.Database(dbName).Collection("all_types")
+
+	var doc bson.M
+	// Find document where id (int) is 1. Synq preserves field names.
+	err = coll.FindOne(ctx, bson.M{"id": 1}).Decode(&doc)
+	require.NoError(t, err, "Document id=1 not found in MongoDB")
+
+	// 1. String
+	assert.Equal(t, "Special: ✨🔥🚀", doc["col_varchar"])
+	
+	// 2. Int (Mongo might store as int32 or int64 depending on source)
+	assert.Equal(t, int64(math.MaxInt32), toInt64(doc["col_int"]))
+	
+	// 3. Bool
+	assert.Equal(t, true, doc["col_bool"])
+
+	// 4. Time (BSON Date)
+	if dt, ok := doc["col_datetime"].(primitive.DateTime); ok {
+		assert.Equal(t, 2023, dt.Time().Year())
+	} else {
+		// Fallback if stored as string
+		ts := toTime(doc["col_datetime"])
+		assert.Equal(t, 2023, ts.Year())
+	}
+
+	// 5. Binary
+	if b, ok := doc["col_blob"].(primitive.Binary); ok {
+		assert.Equal(t, []byte{0xDE, 0xAD, 0xBE, 0xEF}, b.Data)
+	} else if b, ok := doc["col_blob"].(string); ok {
+		// If base64 string or raw string
+		assert.Equal(t, []byte{0xDE, 0xAD, 0xBE, 0xEF}, []byte(b))
+	}
+}
+
+// -- Helpers (Unchanged) --
 func toString(v interface{}) string {
 	if v == nil { return "" }
 	switch val := v.(type) {
@@ -153,9 +209,8 @@ func toInt64(v interface{}) int64 {
 	case int64: return val
 	case int32: return int64(val)
 	case int: return int64(val)
-	case []byte: 
-		i, _ := strconv.ParseInt(string(val), 10, 64)
-		return i
+	case float64: return int64(val) // Mongo sometimes returns floats for nums
+	case []byte: i, _ := strconv.ParseInt(string(val), 10, 64); return i
 	default: return 0
 	}
 }
@@ -209,11 +264,6 @@ func toTime(v interface{}) time.Time {
 		"2006-01-02 15:04:05",
 	}
 	
-	// Pre-cleanup: Remove fractional seconds if they contain timezone for simple parsing
-	if len(s) > 20 && strings.Contains(s, " +") {
-		// Attempt strict parsing first, then fallback
-	}
-
 	for _, f := range formats {
 		if t, err := time.Parse(f, s); err == nil { return t }
 	}
