@@ -29,8 +29,18 @@ func NewPostgresSource() *PostgresSource {
 	}
 }
 
+// Capabilities definition for registration
+var postgresCaps = adapter.SourceCapabilities{
+	HasSchema:            true,
+	HasDependencies:      true,
+	SupportsCursors:      true,
+	SupportsParallelRead: false,
+	SupportsFilters:      true,
+	StreamsOrdered:       true,
+}
+
 func init() {
-	adapter.RegisterSource("postgres", "PostgreSQL", func(cfg adapter.AdapterConfig) (adapter.SourceAdapter, error) {
+	adapter.RegisterSource("postgres", "PostgreSQL", postgresCaps, func(cfg adapter.AdapterConfig) (adapter.SourceAdapter, error) {
 		src := NewPostgresSource()
 		// Parse options if needed
 		if val, ok := cfg.Options["allow_insecure"]; ok && val == "true" {
@@ -41,14 +51,7 @@ func init() {
 }
 
 func (p *PostgresSource) Capabilities() adapter.SourceCapabilities {
-	return adapter.SourceCapabilities{
-		HasSchema:            true,
-		HasDependencies:      true,
-		SupportsCursors:      true,
-		SupportsParallelRead: false,
-		SupportsFilters:      true,
-		StreamsOrdered:       true,
-	}
+	return postgresCaps
 }
 
 func (p *PostgresSource) Connect(ctx context.Context, cfg adapter.AdapterConfig) error {
