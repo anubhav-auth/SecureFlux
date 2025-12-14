@@ -2,117 +2,147 @@ package resiliency
 
 import (
 	"context"
-	"database/sql"
+	"fmt"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/anubhav-auth/synq/internal/config"
 	"github.com/anubhav-auth/synq/internal/orchestrator"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
-	_ "github.com/go-sql-driver/mysql"
-	_ "github.com/jackc/pgx/v5/stdlib"
+	"go.mongodb.org/mongo-driver/bson"
+	"go.mongodb.org/mongo-driver/mongo"
+	"go.mongodb.org/mongo-driver/mongo/options"
 )
 
-func TestTransactionRollback(t *testing.T) {
-	// 1. Setup
-	srcDSN := "postgres://user:password@localhost:5432/source_db?sslmode=disable"
-	destDSN := "mysql://user:password@tcp(localhost:3306)/dest_db"
-	
-	// Create table with a strict constraint on Destination
-	setupTransactionDBs(t, srcDSN, destDSN)
+func TestTransactionRollbackMatrix(t *testing.T) {
+	envs := getTestEnvironments(t)
+
+	for srcName, srcDSN := range envs {
+		for destName, destDSN := range envs {
+			if srcName == destName { continue }
+
+			t.Run(fmt.Sprintf("%s_to_%s", srcName, destName), func(t *testing.T) {
+				runTransactionTest(t, srcName, srcDSN, destName, destDSN)
+			})
+		}
+	}
+}
+
+func runTransactionTest(t *testing.T, srcType, srcDSN, destType, destDSN string) {
+	// Setup: 5 rows. ID 3 is too long.
+	setupTxData(t, srcType, srcDSN, true)
+	setupTxData(t, destType, destDSN, false)
 
 	tempDir := t.TempDir()
-	
+	mappings := []config.TableMapping{}
+	if srcType == "mongodb" && destType != "mongodb" {
+		mappings = append(mappings, config.TableMapping{
+			Table: "strict_limit",
+			Transformations: []config.Transformation{{Column: "_id", Action: "drop"}},
+		})
+	}
+
+	threshold := 0.5
+	if destType == "mongodb" {
+		threshold = 1.0 // See Poison Test for rationale (Partial Write + Retry = False Errors)
+	}
+
 	cfg := &config.Config{
 		SourceDSN:      srcDSN,
 		DestDSN:        destDSN,
-		BatchSize:      5,  // We have 5 rows. 1 is bad.
+		BatchSize:      5,
 		Workers:        1,
-		ErrorThreshold: 0.5,
+		ErrorThreshold: threshold,
 		DLQPath:        filepath.Join(tempDir, "tx_dlq.jsonl"),
 		OutputPath:     filepath.Join(tempDir, "tx_report.json"),
-		Tables: config.TableFilter{
-			Include: []string{"strict_limit"},
-		},
-		// Enforce use of transactions for this test
-		// (Assuming adapter capabilities allow it, which MySQL/PG do)
+		Tables:         config.TableFilter{Include: []string{"strict_limit"}},
+		Mappings:       mappings,
+		AllowInsecure:  true,
 	}
 
-	// 2. Run Migration
 	err := orchestrator.Run(context.Background(), cfg)
 	require.NoError(t, err)
 
-	// 3. Verify
-	// If transaction rolled back correctly, we should have 4 rows.
-	// If it didn't, we might have 0 (if aborted) or undefined state.
-	// But crucially, since Synq uses fallback, we verify the end state is consistent.
-	verifyTxDest(t, destDSN)
+	verifyTxData(t, destType, destDSN)
 }
 
-func setupTransactionDBs(t *testing.T, srcDSN, destDSN string) {
+func setupTxData(t *testing.T, dbType, dsn string, isSource bool) {
+	table := "strict_limit"
 	ctx := context.Background()
 
-	// Source: Postgres (Supports long text)
-	srcDB, err := sql.Open("pgx", srcDSN)
-	require.NoError(t, err)
-	defer srcDB.Close()
+	if dbType == "mongodb" {
+		client, _ := mongo.Connect(ctx, options.Client().ApplyURI(dsn))
+		defer client.Disconnect(ctx)
+		db := client.Database("test_db")
+		_ = db.Collection(table).Drop(ctx)
 
-	_, err = srcDB.ExecContext(ctx, `
-		DROP TABLE IF EXISTS strict_limit;
-		CREATE TABLE strict_limit (id INT PRIMARY KEY, code VARCHAR(50));
-		INSERT INTO strict_limit (id, code) VALUES 
-		(1, 'OK'), 
-		(2, 'OK'), 
-		(3, 'TOO_LONG_FOR_DESTINATION_TABLE_COLUMN'), -- Row 3 will fail batch
-		(4, 'OK'), 
-		(5, 'OK');
-	`)
-	require.NoError(t, err)
-
-	// Destination: MySQL (VARCHAR(5) will truncate or error in strict mode)
-	destDSNClean := strings.Replace(destDSN, "mysql://", "", 1)
-	if !strings.Contains(destDSNClean, "sql_mode") {
-		// Ensure strict mode to force error instead of warning/truncation
-		if strings.Contains(destDSNClean, "?") {
-			destDSNClean += "&sql_mode=STRICT_ALL_TABLES"
+		if !isSource {
+			// 1. Validator simulates VARCHAR(5) constraint
+			jsonSchema := bson.M{"bsonType": "object", "properties": bson.M{"code": bson.M{"bsonType": "string", "maxLength": 5}}}
+			opts := options.CreateCollection().SetValidator(bson.M{"$jsonSchema": jsonSchema})
+			db.CreateCollection(ctx, table, opts)
+			
+			// 2. Unique Index prevents duplicates during Fallback retry
+			db.Collection(table).Indexes().CreateOne(ctx, mongo.IndexModel{
+				Keys: bson.D{{Key: "id", Value: 1}},
+				Options: options.Index().SetUnique(true),
+			})
 		} else {
-			destDSNClean += "?sql_mode=STRICT_ALL_TABLES"
+			docs := []interface{}{
+				bson.M{"id": 1, "code": "OK"}, bson.M{"id": 2, "code": "OK"},
+				bson.M{"id": 3, "code": "TOO_LONG"}, 
+				bson.M{"id": 4, "code": "OK"}, bson.M{"id": 5, "code": "OK"},
+			}
+			db.Collection(table).InsertMany(ctx, docs)
+		}
+		return
+	}
+
+	db := connectSQL(t, dbType, dsn)
+	defer db.Close()
+	_, _ = db.Exec(fmt.Sprintf("DROP TABLE IF EXISTS %s", table))
+	
+	// Create with strict constraints
+	colType := "VARCHAR(50)"
+	if !isSource { 
+		colType = "VARCHAR(5)" 
+		if dbType == "sqlite" {
+			// SQLite needs explicit CHECK for length enforcement
+			colType = "TEXT CHECK(length(code) <= 5)"
 		}
 	}
 	
-	destDB, err := sql.Open("mysql", destDSNClean)
-	require.NoError(t, err)
-	defer destDB.Close()
+	_, _ = db.Exec(fmt.Sprintf("CREATE TABLE %s (id INT PRIMARY KEY, code %s)", table, colType))
 
-	_, err = destDB.ExecContext(ctx, `
-		DROP TABLE IF EXISTS strict_limit;
-		CREATE TABLE strict_limit (id INT PRIMARY KEY, code VARCHAR(5));
-	`)
-	require.NoError(t, err)
+	if isSource {
+		for _, v := range []struct{id int; c string}{{1,"OK"},{2,"OK"},{3,"TOO_LONG"},{4,"OK"},{5,"OK"}} {
+			db.Exec(fmt.Sprintf("INSERT INTO %s VALUES (%d, '%s')", table, v.id, v.c))
+		}
+	}
 }
 
-func verifyTxDest(t *testing.T, dsn string) {
-	cleanDSN := strings.Replace(dsn, "mysql://", "", 1)
-	db, err := sql.Open("mysql", cleanDSN)
-	require.NoError(t, err)
-	defer db.Close()
-
-	rows, err := db.Query("SELECT id FROM strict_limit ORDER BY id")
-	require.NoError(t, err)
-	defer rows.Close()
-
+func verifyTxData(t *testing.T, dbType, dsn string) {
 	var ids []int
-	for rows.Next() {
-		var id int
-		rows.Scan(&id)
-		ids = append(ids, id)
+	if dbType == "mongodb" {
+		client, _ := mongo.Connect(context.Background(), options.Client().ApplyURI(dsn))
+		defer client.Disconnect(context.Background())
+		cur, _ := client.Database("test_db").Collection("strict_limit").Find(context.Background(), bson.D{})
+		for cur.Next(context.Background()) {
+			var doc struct { ID int `bson:"id"` }
+			cur.Decode(&doc)
+			ids = append(ids, doc.ID)
+		}
+	} else {
+		db := connectSQL(t, dbType, dsn)
+		defer db.Close()
+		rows, _ := db.Query("SELECT id FROM strict_limit ORDER BY id")
+		for rows.Next() {
+			var id int
+			rows.Scan(&id)
+			ids = append(ids, id)
+		}
 	}
-
-	// We expect ID 3 to be missing, but 1, 2, 4, 5 present.
-	// If transaction rollback failed during the batch attempt, we might see duplicates or missing data logic issues.
-	// But mostly this confirms the fallback logic worked and saved the valid rows.
+	// Verify ID 3 is missing, but others remain.
 	assert.ElementsMatch(t, []int{1, 2, 4, 5}, ids)
 }
