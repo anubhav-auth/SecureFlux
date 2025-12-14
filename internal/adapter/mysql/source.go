@@ -24,6 +24,10 @@ type MySQLSource struct {
 // Ensure interface compliance
 var _ adapter.SourceAdapter = (*MySQLSource)(nil)
 
+func init() {
+	adapter.RegisterSource("mysql", "MySQL", NewMySQLSourceFactory)
+}
+
 func NewMySQLSourceFactory(cfg adapter.AdapterConfig) (adapter.SourceAdapter, error) {
 	src := &MySQLSource{
 		batchPool: types.NewBatchPool(),
@@ -36,8 +40,6 @@ func NewMySQLSourceFactory(cfg adapter.AdapterConfig) (adapter.SourceAdapter, er
 	}
 	return src, nil
 }
-
-// init() removed - registration handled in adapter.go
 
 func (m *MySQLSource) Capabilities() adapter.SourceCapabilities {
 	return adapter.SourceCapabilities{
@@ -223,17 +225,21 @@ func (m *MySQLSource) StreamBatches(ctx context.Context, resource string, batchS
 				return
 			}
 
-			data := make(map[string]interface{}, len(cols))
+			// OPTIMIZATION: Use MapPool (Phase 26)
+			data := types.GetMap()
+			
 			for i, col := range cols {
 				val := readValues[i]
+
 				if b, ok := val.([]byte); ok {
 					val = string(b)
 					if len(val.(string)) == 36 {
 						if _, err := uuid.Parse(val.(string)); err == nil {
-							// Valid UUID string
+							// Valid UUID
 						}
 					}
 				}
+				
 				data[col] = val
 			}
 
