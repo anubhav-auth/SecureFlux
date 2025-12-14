@@ -24,8 +24,18 @@ type MySQLSource struct {
 // Ensure interface compliance
 var _ adapter.SourceAdapter = (*MySQLSource)(nil)
 
+// Capabilities definition for registration
+var mysqlCaps = adapter.SourceCapabilities{
+	HasSchema:            true,
+	HasDependencies:      true,
+	SupportsCursors:      false,
+	SupportsParallelRead: false,
+	SupportsFilters:      true,
+	StreamsOrdered:       true,
+}
+
 func init() {
-	adapter.RegisterSource("mysql", "MySQL", NewMySQLSourceFactory)
+	adapter.RegisterSource("mysql", "MySQL", mysqlCaps, NewMySQLSourceFactory)
 }
 
 func NewMySQLSourceFactory(cfg adapter.AdapterConfig) (adapter.SourceAdapter, error) {
@@ -42,14 +52,7 @@ func NewMySQLSourceFactory(cfg adapter.AdapterConfig) (adapter.SourceAdapter, er
 }
 
 func (m *MySQLSource) Capabilities() adapter.SourceCapabilities {
-	return adapter.SourceCapabilities{
-		HasSchema:            true,
-		HasDependencies:      true,
-		SupportsCursors:      false,
-		SupportsParallelRead: false,
-		SupportsFilters:      true,
-		StreamsOrdered:       true,
-	}
+	return mysqlCaps
 }
 
 func (m *MySQLSource) Connect(ctx context.Context, cfg adapter.AdapterConfig) error {
