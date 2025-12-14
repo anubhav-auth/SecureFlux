@@ -75,7 +75,6 @@ func (p *PostgresDestination) ValidateResource(ctx context.Context, resource str
 
 func (p *PostgresDestination) PrepareResource(ctx context.Context, resource string, schema *types.Schema) error { return nil }
 
-// cacheSchema fetches column types for the table to enable smart casting
 func (p *PostgresDestination) cacheSchema(ctx context.Context, table string) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -104,7 +103,6 @@ func (p *PostgresDestination) cacheSchema(ctx context.Context, table string) err
 func (p *PostgresDestination) WriteBatch(ctx context.Context, batch types.GenericBatch) (*adapter.WriteResult, error) {
 	if len(batch.Records) == 0 { return &adapter.WriteResult{}, nil }
 
-	// Ensure we know the target schema for casting
 	if err := p.cacheSchema(ctx, batch.Resource); err != nil {
 		return nil, fmt.Errorf("failed to cache schema: %w", err)
 	}
@@ -126,7 +124,6 @@ func (p *PostgresDestination) WriteBatch(ctx context.Context, batch types.Generi
 		strings.Join(placeholders, ", "),
 	)
 
-	// Get column types map
 	p.mu.RLock()
 	colTypes := p.columnTypes[batch.Resource]
 	p.mu.RUnlock()
@@ -136,13 +133,37 @@ func (p *PostgresDestination) WriteBatch(ctx context.Context, batch types.Generi
 		for i, colName := range cols {
 			val := adapter.SanitizeValue(rec.Data[colName])
 			
-			// SMART CASTING: Fix Int -> Bool impedance mismatch
+			// SMART CASTING to resolve Driver Impedance Mismatches
 			if targetType, ok := colTypes[colName]; ok {
+				
+				// 1. Boolean Casting (MySQL 1/0 -> Bool)
 				if targetType == "boolean" {
 					if iVal, ok := val.(int); ok {
-						val = (iVal != 0) // Cast 1/0 to true/false
+						val = (iVal != 0)
 					} else if i64Val, ok := val.(int64); ok {
 						val = (i64Val != 0)
+					} else if bVal, ok := val.([]byte); ok {
+						// MySQL returns "1" as []byte for TINYINT(1) sometimes
+						s := string(bVal)
+						val = (s == "1" || s == "true")
+					} else if sVal, ok := val.(string); ok {
+						val = (sVal == "1" || sVal == "true")
+					}
+				}
+
+				// 2. Text Casting (MySQL/SQLite []byte -> VARCHAR/JSON/TEXT)
+				// Ensures pgx sends these as Text params, assuming valid UTF8
+				isText := (targetType == "character varying" || targetType == "text" || targetType == "json" || targetType == "jsonb")
+				if isText {
+					if bVal, ok := val.([]byte); ok {
+						val = string(bVal)
+					}
+				}
+
+				// 3. Binary Casting (SQLite String -> BYTEA)
+				if targetType == "bytea" {
+					if sVal, ok := val.(string); ok {
+						val = []byte(sVal)
 					}
 				}
 			}
