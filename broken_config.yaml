@@ -1,3 +1,0 @@
-source: "postgres://user:password@localhost:5432/source_db?sslmode=disable"
-# dest is missing!
-batch_size: 500
