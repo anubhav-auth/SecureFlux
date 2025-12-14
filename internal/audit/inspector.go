@@ -10,74 +10,64 @@ import (
 )
 
 type Inspector struct {
-	adapter adapter.DBAdapter
+	adapter adapter.SourceAdapter
 	report  *Report
 }
 
-func NewInspector(db adapter.DBAdapter, sourceDSN string) *Inspector {
+func NewInspector(src adapter.SourceAdapter, sourceDSN string) *Inspector {
 	return &Inspector{
-		adapter: db,
+		adapter: src,
 		report:  NewReport(sourceDSN),
 	}
 }
 
 func (i *Inspector) Run(ctx context.Context) error {
-	tables, err := i.adapter.GetTables(ctx)
+	// 1. Discover Resources (Tables, Collections, etc.)
+	log.Info().Msg("Discovering resources...")
+	resources, err := i.adapter.DiscoverResources(ctx)
 	if err != nil {
-		return fmt.Errorf("failed to get tables: %w", err)
+		return fmt.Errorf("failed to discover resources: %w", err)
 	}
-	i.report.TablesScanned = len(tables)
+	i.report.TablesScanned = len(resources)
+	log.Info().Int("count", len(resources)).Msg("Resources found")
 
-	// For MVP audit, we can run sequentially or use a simple worker group.
-	// Let's go sequential for simplicity as strictly required by Phase 9 scope,
-	// but using the existing cursor logic is efficient.
-	
 	var totalRows atomic.Int64
 
-	for _, table := range tables {
-		log.Info().Str("table", table).Msg("Auditing table")
-		
-		rows, err := i.adapter.OpenCursor(ctx, table)
+	// 2. Iterate over every resource found
+	for _, res := range resources {
+		log.Info().Str("resource", res.Name).Msg("Auditing resource")
+
+		// 3. Stream data using the universal v2 streaming interface
+		// Use a reasonable batch size for auditing (e.g., 1000)
+		stream, err := i.adapter.StreamBatches(ctx, res.Name, 1000)
 		if err != nil {
-			log.Error().Err(err).Str("table", table).Msg("Failed to open cursor")
+			log.Error().Err(err).Str("resource", res.Name).Msg("Failed to start stream")
 			continue
 		}
-		defer rows.Close()
 
-		cols, err := rows.Columns()
-		if err != nil {
-			rows.Close()
-			return err
-		}
-
-		// Row iteration
 		rowCount := 0
-		for rows.Next() {
-			rowCount++
-			// Helper to scan into interface{}
-			values := make([]interface{}, len(cols))
-			valuePtrs := make([]interface{}, len(cols))
-			for idx := range values {
-				valuePtrs[idx] = &values[idx]
-			}
-			
-			if err := rows.Scan(valuePtrs...); err != nil {
-				log.Error().Err(err).Msg("Scan error")
-				break
-			}
-
-			// Analyze columns
-			for idx, val := range values {
-				if val == nil {
-					continue
-				}
-				if pattern := Match(val); pattern != "" {
-					i.report.AddFinding(table, cols[idx], pattern)
+		
+		// 4. Process GenericBatches
+		for batch := range stream {
+			for _, record := range batch.Records {
+				rowCount++
+				
+				// Inspect every field in the GenericRecord data map
+				for col, val := range record.Data {
+					if val == nil {
+						continue
+					}
+					
+					// Match against PII patterns
+					if pattern := Match(val); pattern != "" {
+						i.report.AddFinding(res.Name, col, pattern)
+					}
 				}
 			}
 		}
+		
 		totalRows.Add(int64(rowCount))
-		rows.Close() // Close early
+		log.Debug().Str("resource", res.Name).Int("rows", rowCount).Msg("Resource scan complete")
 	}
 
 	i.report.RowsScanned = totalRows.Load()
