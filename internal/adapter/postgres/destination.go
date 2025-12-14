@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/anubhav-auth/synq/internal/adapter"
 	"github.com/anubhav-auth/synq/internal/types"
@@ -13,12 +14,18 @@ import (
 type PostgresDestination struct {
 	conn          *pgx.Conn
 	allowInsecure bool
+	
+	// Schema Cache: Table -> Column -> Type
+	mu          sync.RWMutex
+	columnTypes map[string]map[string]string
 }
 
 var _ adapter.DestinationAdapter = (*PostgresDestination)(nil)
 
 func NewPostgresDestinationFactory(cfg adapter.AdapterConfig) (adapter.DestinationAdapter, error) {
-	dest := &PostgresDestination{}
+	dest := &PostgresDestination{
+		columnTypes: make(map[string]map[string]string),
+	}
 	if val, ok := cfg.Options["allow_insecure"]; ok && val == "true" {
 		dest.allowInsecure = true
 	}
@@ -36,19 +43,13 @@ func (p *PostgresDestination) Connect(ctx context.Context, cfg adapter.AdapterCo
 	}
 
 	if !p.allowInsecure && strings.Contains(dsn, "sslmode=disable") {
-		return fmt.Errorf("insecure connection (sslmode=disable) rejected; use --allow-insecure to override")
+		return fmt.Errorf("insecure connection rejected")
 	}
 
 	conn, err := pgx.ConnectConfig(ctx, pgCfg)
 	if err != nil {
 		return fmt.Errorf("postgres connect failed: %w", err)
 	}
-
-	if err := conn.Ping(ctx); err != nil {
-		conn.Close(ctx)
-		return fmt.Errorf("postgres ping failed: %w", err)
-	}
-
 	p.conn = conn
 	return nil
 }
@@ -61,115 +62,106 @@ func (p *PostgresDestination) Close() error {
 }
 
 func (p *PostgresDestination) ValidateResource(ctx context.Context, resource string, schema *types.Schema) error {
-	query := `
-		SELECT COUNT(*) 
-		FROM information_schema.tables 
-		WHERE table_schema = 'public' 
-		AND table_name = $1;`
-
 	var count int
-	err := p.conn.QueryRow(ctx, query, resource).Scan(&count)
+	err := p.conn.QueryRow(ctx, "SELECT COUNT(*) FROM information_schema.tables WHERE table_name = $1", resource).Scan(&count)
 	if err != nil {
-		return fmt.Errorf("failed to validate resource %s: %w", resource, err)
+		return err
 	}
 	if count == 0 {
-		return fmt.Errorf("destination table '%s' does not exist", resource)
+		return fmt.Errorf("table %s does not exist", resource)
 	}
 	return nil
 }
 
-func (p *PostgresDestination) PrepareResource(ctx context.Context, resource string, schema *types.Schema) error {
+func (p *PostgresDestination) PrepareResource(ctx context.Context, resource string, schema *types.Schema) error { return nil }
+
+// cacheSchema fetches column types for the table to enable smart casting
+func (p *PostgresDestination) cacheSchema(ctx context.Context, table string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	
+	if _, ok := p.columnTypes[table]; ok {
+		return nil
+	}
+
+	rows, err := p.conn.Query(ctx, "SELECT column_name, data_type FROM information_schema.columns WHERE table_name = $1", table)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	cols := make(map[string]string)
+	for rows.Next() {
+		var name, dtype string
+		if err := rows.Scan(&name, &dtype); err == nil {
+			cols[name] = dtype
+		}
+	}
+	p.columnTypes[table] = cols
 	return nil
 }
 
 func (p *PostgresDestination) WriteBatch(ctx context.Context, batch types.GenericBatch) (*adapter.WriteResult, error) {
-	if len(batch.Records) == 0 {
-		return &adapter.WriteResult{}, nil
+	if len(batch.Records) == 0 { return &adapter.WriteResult{}, nil }
+
+	// Ensure we know the target schema for casting
+	if err := p.cacheSchema(ctx, batch.Resource); err != nil {
+		return nil, fmt.Errorf("failed to cache schema: %w", err)
 	}
 
 	tx, err := p.conn.Begin(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("failed to begin transaction: %w", err)
-	}
+	if err != nil { return nil, err }
 	defer tx.Rollback(ctx)
 
-	firstData := batch.Records[0].Data
-	cols := make([]string, 0, len(firstData))
-	for k := range firstData {
-		cols = append(cols, k)
-	}
+	first := batch.Records[0].Data
+	cols := make([]string, 0, len(first))
+	for k := range first { cols = append(cols, k) }
 
-	if len(cols) == 0 {
-		return &adapter.WriteResult{}, nil
-	}
+	placeholders := make([]string, len(cols))
+	for i := range placeholders { placeholders[i] = fmt.Sprintf("$%d", i+1) }
 
-	var queryBuilder strings.Builder
-	queryBuilder.WriteString(fmt.Sprintf("INSERT INTO \"%s\" (", batch.Resource))
+	query := fmt.Sprintf("INSERT INTO \"%s\" (\"%s\") VALUES (%s)", 
+		batch.Resource, 
+		strings.Join(cols, "\", \""), 
+		strings.Join(placeholders, ", "),
+	)
 
-	for i, col := range cols {
-		if i > 0 {
-			queryBuilder.WriteString(", ")
-		}
-		queryBuilder.WriteString(fmt.Sprintf("\"%s\"", col))
-	}
-	queryBuilder.WriteString(") VALUES ")
+	// Get column types map
+	p.mu.RLock()
+	colTypes := p.columnTypes[batch.Resource]
+	p.mu.RUnlock()
 
-	args := make([]interface{}, 0, len(batch.Records)*len(cols))
-	paramCount := 1
-
-	for rIdx, record := range batch.Records {
-		if rIdx > 0 {
-			queryBuilder.WriteString(", ")
-		}
-		queryBuilder.WriteString("(")
-		for cIdx, col := range cols {
-			if cIdx > 0 {
-				queryBuilder.WriteString(", ")
-			}
-			queryBuilder.WriteString(fmt.Sprintf("$%d", paramCount))
+	for _, rec := range batch.Records {
+		vals := make([]interface{}, len(cols))
+		for i, colName := range cols {
+			val := adapter.SanitizeValue(rec.Data[colName])
 			
-			// Use the reflection-based sanitizer
-			val := adapter.SanitizeValue(record.Data[col])
-			args = append(args, val)
-			paramCount++
+			// SMART CASTING: Fix Int -> Bool impedance mismatch
+			if targetType, ok := colTypes[colName]; ok {
+				if targetType == "boolean" {
+					if iVal, ok := val.(int); ok {
+						val = (iVal != 0) // Cast 1/0 to true/false
+					} else if i64Val, ok := val.(int64); ok {
+						val = (i64Val != 0)
+					}
+				}
+			}
+			vals[i] = val
 		}
-		queryBuilder.WriteString(")")
+
+		if _, err := tx.Exec(ctx, query, vals...); err != nil {
+			return &adapter.WriteResult{RowsFailed: int64(len(batch.Records)), Errors: []error{err}}, err
+		}
 	}
 
-	tag, err := tx.Exec(ctx, queryBuilder.String(), args...)
-	if err != nil {
-		return &adapter.WriteResult{
-			RowsWritten: 0,
-			RowsFailed:  int64(len(batch.Records)),
-			Errors:      []error{err},
-		}, err
-	}
-
-	if err := tx.Commit(ctx); err != nil {
-		return &adapter.WriteResult{
-			RowsWritten: 0,
-			RowsFailed:  int64(len(batch.Records)),
-			Errors:      []error{err},
-		}, fmt.Errorf("commit failed: %w", err)
-	}
-
-	return &adapter.WriteResult{
-		RowsWritten: tag.RowsAffected(),
-		RowsFailed:  0,
-	}, nil
+	if err := tx.Commit(ctx); err != nil { return nil, err }
+	return &adapter.WriteResult{RowsWritten: int64(len(batch.Records))}, nil
 }
 
-func (p *PostgresDestination) Commit(ctx context.Context) error {
-	return nil
-}
+func (p *PostgresDestination) Commit(ctx context.Context) error { return nil }
 
 func (p *PostgresDestination) Capabilities() adapter.DestinationCapabilities {
 	return adapter.DestinationCapabilities{
-		RequiresSchema:         true,
-		SupportsTransactions:   true,
-		SupportsBulkInsert:     true,
-		SupportsUpsert:         false,
-		SupportsSchemaCreation: false,
-		SupportsIdempotent:     false,
+		RequiresSchema: true, SupportsTransactions: true, SupportsBulkInsert: true,
 	}
 }
