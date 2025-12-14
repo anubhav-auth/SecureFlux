@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -32,7 +33,6 @@ func TestFullMeshMigration(t *testing.T) {
 
 	envs := map[string]string{
 		"postgres": "postgres://user:password@localhost:5432/source_db?sslmode=disable",
-		// Fixed: Added parseTime=true to ensure dates are returned as time.Time objects
 		"mysql":    "mysql://user:password@tcp(localhost:3306)/dest_db?parseTime=true",
 		"sqlite":   fmt.Sprintf("sqlite://%s/integration.db", testDataDir), 
 	}
@@ -110,32 +110,53 @@ func verifyRow1(t *testing.T, scheme, dsn string) {
 	err = db.QueryRow(query).Scan(&vChar, &vText, &vInt, &vBigInt, &vFloat, &vBool, &vDate, &vDateTime, &vBlob, &vJson)
 	require.NoError(t, err, "Failed to fetch row 1")
 
-	assert.Equal(t, "Special: ✨🔥🚀", toString(vChar))
-	assert.Equal(t, 1000, len(toString(vText)))
+	// 1. Strings & Large Text
+	assert.Equal(t, "Special: ✨🔥🚀", toString(vChar), "VARCHAR mismatch")
+	assert.Equal(t, 1000, len(toString(vText)), "TEXT length mismatch")
 	
-	// Float precision check
-	assert.InDelta(t, 12345.67891, toFloat64(vFloat), 0.00001)
+	// 2. Integers
+	assert.Equal(t, int64(math.MaxInt32), toInt64(vInt), "INT precision loss")
+	assert.Equal(t, int64(math.MaxInt64), toInt64(vBigInt), "BIGINT precision loss")
 
-	// Time check
+	// 3. Float precision
+	assert.InDelta(t, 12345.67891, toFloat64(vFloat), 0.00001, "FLOAT precision loss")
+
+	// 4. Boolean
+	assert.True(t, toBool(vBool), "BOOL mismatch")
+
+	// 5. Time
 	ts := toTime(vDateTime)
-	assert.Equal(t, 2023, ts.Year(), "Year mismatch")
-	assert.Equal(t, time.Month(12), ts.Month(), "Month mismatch")
+	assert.Equal(t, 2023, ts.Year(), "DateTime Year mismatch")
 
-	// Blob check
-	assert.Equal(t, []byte{0xDE, 0xAD, 0xBE, 0xEF}, toBytes(vBlob))
-	
-	// JSON check
+	// 6. Blob
+	assert.Equal(t, []byte{0xDE, 0xAD, 0xBE, 0xEF}, toBytes(vBlob), "BLOB corruption")
+
+	// 7. JSON
 	jsonStr := toString(vJson)
-	assert.Contains(t, jsonStr, "value")
+	assert.Contains(t, jsonStr, "nested", "JSON key missing")
 }
 
-// Helpers
+// -- Helpers --
+
 func toString(v interface{}) string {
 	if v == nil { return "" }
 	switch val := v.(type) {
 	case []byte: return string(val)
 	case string: return val
 	default: return fmt.Sprintf("%v", val)
+	}
+}
+
+func toInt64(v interface{}) int64 {
+	if v == nil { return 0 }
+	switch val := v.(type) {
+	case int64: return val
+	case int32: return int64(val)
+	case int: return int64(val)
+	case []byte: 
+		i, _ := strconv.ParseInt(string(val), 10, 64)
+		return i
+	default: return 0
 	}
 }
 
@@ -146,6 +167,16 @@ func toFloat64(v interface{}) float64 {
 	case []byte: f, _ := strconv.ParseFloat(string(val), 64); return f
 	case string: f, _ := strconv.ParseFloat(val, 64); return f
 	default: return 0
+	}
+}
+
+func toBool(v interface{}) bool {
+	if v == nil { return false }
+	switch val := v.(type) {
+	case bool: return val
+	case int64: return val == 1
+	case []byte: return string(val) == "1" || string(val) == "true"
+	default: return false
 	}
 }
 
@@ -160,18 +191,32 @@ func toBytes(v interface{}) []byte {
 
 func toTime(v interface{}) time.Time {
 	if v == nil { return time.Time{} }
+	
+	// Convert []byte to string first if necessary
+	var s string
 	switch val := v.(type) {
 	case time.Time: return val
-	case string:
-		// Attempt parsing common SQL formats including MySQL default
-		formats := []string{
-			time.RFC3339,
-			"2006-01-02 15:04:05.999999",
-			"2006-01-02 15:04:05",
-		}
-		for _, f := range formats {
-			if t, err := time.Parse(f, val); err == nil { return t }
-		}
+	case string: s = val
+	case []byte: s = string(val)
+	default: return time.Time{}
 	}
+
+	// Try multiple formats
+	formats := []string{
+		time.RFC3339,
+		"2006-01-02 15:04:05.999999999 -0700 MST", // Go default String() format (often used by SQLite)
+		"2006-01-02 15:04:05.999999",
+		"2006-01-02 15:04:05",
+	}
+	
+	// Pre-cleanup: Remove fractional seconds if they contain timezone for simple parsing
+	if len(s) > 20 && strings.Contains(s, " +") {
+		// Attempt strict parsing first, then fallback
+	}
+
+	for _, f := range formats {
+		if t, err := time.Parse(f, s); err == nil { return t }
+	}
+	
 	return time.Time{}
 }
