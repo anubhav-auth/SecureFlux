@@ -111,10 +111,11 @@ func (m *MongoDBSource) StreamBatches(ctx context.Context, resource string, batc
 	go func() {
 		defer close(out)
 
-		coll := m.client.Database(m.database).Collection(resource)
-		cursor, err := coll.Find(ctx, bson.D{})
+		collection := m.db.Collection(resource)
+		// Find all documents
+		cursor, err := collection.Find(ctx, bson.D{})
 		if err != nil {
-			log.Error().Err(err).Msg("mongo find failed")
+			log.Error().Err(err).Msgf("failed to query collection %s", resource)
 			return
 		}
 		defer cursor.Close(ctx)
@@ -124,19 +125,31 @@ func (m *MongoDBSource) StreamBatches(ctx context.Context, resource string, batc
 		batch.BatchID = fmt.Sprintf("%d", time.Now().UnixNano())
 
 		for cursor.Next(ctx) {
-			var result bson.M
-			if err := cursor.Decode(&result); err != nil {
-				log.Error().Err(err).Msg("mongo decode failed")
-				return
+			// OPTIMIZATION: Get map from pool
+			// Note: We scan into a temporary bson.M or map first, 
+			// or directly into the pooled map if the driver supports it.
+			// The official mongo driver can decode into map[string]interface{}.
+			
+			data := types.GetMap()
+			
+			if err := cursor.Decode(&data); err != nil {
+				log.Error().Err(err).Msg("failed to decode document")
+				// Return map to pool on failure to avoid leak
+				types.PutMap(data) 
+				continue
 			}
 
-			// Normalize BSON types to GenericRecord types
-			normalized := normalizeBSON(result)
+			// Handle ObjectId conversion if necessary (e.g., _id to string)
+			if oid, ok := data["_id"].(interface{ Hex() string }); ok {
+				data["_id"] = oid.Hex()
+			}
 
 			batch.Records = append(batch.Records, types.GenericRecord{
 				Resource: resource,
-				Data:     normalized,
-				Metadata: types.RecordMeta{SourceTimestamp: time.Now()},
+				Data:     data,
+				Metadata: types.RecordMeta{
+					SourceTimestamp: time.Now(),
+				},
 			})
 
 			if len(batch.Records) >= batchSize {
@@ -152,7 +165,11 @@ func (m *MongoDBSource) StreamBatches(ctx context.Context, resource string, batc
 		}
 
 		if len(batch.Records) > 0 {
-			out <- *batch
+			select {
+			case out <- *batch:
+			case <-ctx.Done():
+				return
+			}
 		} else {
 			m.batchPool.Put(batch)
 		}
