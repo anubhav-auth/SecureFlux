@@ -184,23 +184,18 @@ func (m *MongoDBSource) Capabilities() adapter.SourceCapabilities {
 	}
 }
 
-// normalizeBSON converts MongoDB specific types to standard JSON-compatible types
 func normalizeBSON(data map[string]interface{}) map[string]interface{} {
-	// Note: We are modifying the map in place or returning it. 
-	// Since we are using a map from the pool, we must ensure we don't leak inner maps if they are not pooled.
-	// For MVP, simplistic recursion is fine.
 	for k, v := range data {
 		switch val := v.(type) {
 		case primitive.ObjectID:
 			data[k] = val.Hex()
 		case primitive.DateTime:
 			data[k] = val.Time().UTC()
-		case bson.M: // Nested Map
-			// Technically should recursively normalize, but we'll cast to map[string]interface{}
-			// This might create garbage if bson.M is not our pooled map type.
-			// Ideally, decode directly to map[string]interface{} avoids bson.M
+		case primitive.Binary: // <--- ADD THIS CASE
+			data[k] = val.Data
+		case bson.M:
 			data[k] = normalizeBSON(map[string]interface{}(val))
-		case bson.A: // Array
+		case bson.A:
 			data[k] = val
 		default:
 			data[k] = val
