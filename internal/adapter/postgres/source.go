@@ -1,4 +1,3 @@
-// internal/adapter/postgres/source.go
 package postgres
 
 import (
@@ -30,7 +29,16 @@ func NewPostgresSource() *PostgresSource {
 	}
 }
 
-// init() removed - registration handled in adapter.go
+func init() {
+	adapter.RegisterSource("postgres", "PostgreSQL", func(cfg adapter.AdapterConfig) (adapter.SourceAdapter, error) {
+		src := NewPostgresSource()
+		// Parse options if needed
+		if val, ok := cfg.Options["allow_insecure"]; ok && val == "true" {
+			src.allowInsecure = true
+		}
+		return src, src.Connect(context.Background(), cfg)
+	})
+}
 
 func (p *PostgresSource) Capabilities() adapter.SourceCapabilities {
 	return adapter.SourceCapabilities{
@@ -239,10 +247,14 @@ func (p *PostgresSource) StreamBatches(ctx context.Context, resource string, bat
 					return
 				}
 
-				data := make(map[string]interface{}, len(cols))
+				// OPTIMIZATION: Use MapPool (Phase 26)
+				data := types.GetMap()
+				
 				for i, col := range cols {
 					val := values[i]
-					if fds[i].DataTypeOID == 2950 { // UUID
+
+					// Normalize Postgres Types (UUID, etc.)
+					if fds[i].DataTypeOID == 2950 { // UUID OID
 						if b, ok := val.([16]uint8); ok {
 							val = uuid.UUID(b).String()
 						} else if bSlice, ok := val.([]byte); ok && len(bSlice) == 16 {
@@ -251,6 +263,7 @@ func (p *PostgresSource) StreamBatches(ctx context.Context, resource string, bat
 							val = uuid.UUID(bArr).String()
 						}
 					}
+
 					data[col] = val
 				}
 
