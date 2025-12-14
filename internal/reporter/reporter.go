@@ -1,9 +1,11 @@
+// internal/reporter/reporter.go
 package reporter
 
 import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"sync"
 	"time"
 )
 
@@ -16,7 +18,7 @@ type TableStat struct {
 	DurationSeconds float64 `json:"duration_seconds"`
 }
 
-// SummaryReport represents the final JSON output (FR-R01).
+// SummaryReport represents the final JSON output.
 type SummaryReport struct {
 	Status          string      `json:"status"`
 	StartedAt       time.Time   `json:"started_at"`
@@ -38,6 +40,7 @@ type Totals struct {
 }
 
 type Reporter struct {
+	mu     sync.Mutex
 	report SummaryReport
 }
 
@@ -55,10 +58,15 @@ func NewReporter(source, dest, dlqPath string) *Reporter {
 }
 
 func (r *Reporter) AddTableStat(stat TableStat) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	r.report.Tables = append(r.report.Tables, stat)
 }
 
 func (r *Reporter) Finalize(outputPath string, exitCode int) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
 	r.report.CompletedAt = time.Now()
 	r.report.DurationSeconds = r.report.CompletedAt.Sub(r.report.StartedAt).Seconds()
 	r.report.ExitCode = exitCode
