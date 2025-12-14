@@ -9,7 +9,7 @@ import (
 
 	"github.com/anubhav-auth/synq/internal/adapter"
 	"github.com/anubhav-auth/synq/internal/types"
-	_ "modernc.org/sqlite" // Pure Go SQLite driver
+	_ "modernc.org/sqlite"
 )
 
 type SQLiteSource struct {
@@ -17,6 +17,7 @@ type SQLiteSource struct {
 	batchPool *types.BatchPool
 }
 
+// NewSQLiteSourceFactory creates a new instance (called by registry)
 func NewSQLiteSourceFactory(cfg adapter.AdapterConfig) (adapter.SourceAdapter, error) {
 	src := &SQLiteSource{
 		batchPool: types.NewBatchPool(),
@@ -67,7 +68,6 @@ func (s *SQLiteSource) DiscoverResources(ctx context.Context) ([]types.Resource,
 }
 
 func (s *SQLiteSource) GetResourceSchema(ctx context.Context, resource string) (*types.Schema, error) {
-	// SQLite PRAGMA returns: cid, name, type, notnull, dflt_value, pk
 	query := fmt.Sprintf("PRAGMA table_info('%s')", resource)
 	rows, err := s.db.QueryContext(ctx, query)
 	if err != nil {
@@ -108,8 +108,6 @@ func (s *SQLiteSource) GetDependencies(ctx context.Context) ([]types.Dependency,
 
 	var deps []types.Dependency
 	for _, t := range tables {
-		// PRAGMA foreign_key_list(table) returns: id, seq, table, from, to, on_update, on_delete, match
-		// We only need the referenced 'table'.
 		query := fmt.Sprintf("PRAGMA foreign_key_list('%s')", t.Name)
 		rows, err := s.db.QueryContext(ctx, query)
 		if err != nil {
@@ -127,8 +125,8 @@ func (s *SQLiteSource) GetDependencies(ctx context.Context) ([]types.Dependency,
 			
 			if !seen[toTable] {
 				deps = append(deps, types.Dependency{
-					From: t.Name, // This table depends on...
-					To:   toTable, // ...this target table
+					From: t.Name,
+					To:   toTable,
 					Type: "foreign_key",
 				})
 				seen[toTable] = true
@@ -165,13 +163,13 @@ func (s *SQLiteSource) StreamBatches(ctx context.Context, resource string, batch
 
 		for rows.Next() {
 			rows.Scan(readPtrs...)
-			data := make(map[string]interface{})
+			
+			// OPTIMIZATION: Use MapPool
+			data := types.GetMap()
+			
 			for i, col := range cols {
-				// Dereference pointers if needed, or take value
 				val := readVals[i]
 				if b, ok := val.([]byte); ok {
-					// Convert bytes to string for TEXT columns to be safe JSON
-					// (Optimization: check schema type if available)
 					val = string(b)
 				}
 				data[col] = val
@@ -206,8 +204,9 @@ func (s *SQLiteSource) StreamBatches(ctx context.Context, resource string, batch
 
 func (s *SQLiteSource) Capabilities() adapter.SourceCapabilities {
 	return adapter.SourceCapabilities{
-		HasSchema:       true,
-		HasDependencies: true,
-		SupportsCursors: false, // SQLite uses standard iteration
+		HasSchema:            true,
+		HasDependencies:      true,
+		SupportsCursors:      false,
+		SupportsParallelRead: true, // Enabled for parallel testing
 	}
 }
