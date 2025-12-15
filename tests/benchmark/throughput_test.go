@@ -9,6 +9,11 @@ import (
 	"github.com/anubhav-auth/synq/internal/config"
 	"github.com/anubhav-auth/synq/internal/orchestrator"
 	"github.com/stretchr/testify/assert"
+
+	_ "github.com/anubhav-auth/synq/internal/adapter/mongodb"
+	_ "github.com/anubhav-auth/synq/internal/adapter/mysql"
+	_ "github.com/anubhav-auth/synq/internal/adapter/postgres"
+	_ "github.com/anubhav-auth/synq/internal/adapter/sqlite"
 )
 
 func BenchmarkFullMeshThroughput(b *testing.B) {
