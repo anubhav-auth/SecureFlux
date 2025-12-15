@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/anubhav-auth/synq/internal/adapter"
@@ -31,7 +32,7 @@ func NewMySQLDestinationFactory(cfg adapter.AdapterConfig) (adapter.DestinationA
 
 func (m *MySQLDestination) Connect(ctx context.Context, cfg adapter.AdapterConfig) error {
 	dsn := cfg.DSN
-	
+
 	if !m.allowInsecure {
 		hasTLS := strings.Contains(dsn, "tls=")
 		tlsDisabled := strings.Contains(dsn, "tls=false")
@@ -71,7 +72,7 @@ func (m *MySQLDestination) ValidateResource(ctx context.Context, resource string
 		FROM information_schema.tables 
 		WHERE table_schema = DATABASE() 
 		AND table_name = ?`
-	
+
 	var count int
 	err := m.db.QueryRowContext(ctx, query, resource).Scan(&count)
 	if err != nil {
@@ -87,6 +88,7 @@ func (m *MySQLDestination) PrepareResource(ctx context.Context, resource string,
 	return nil
 }
 
+// WriteBatch performs an optimized bulk insert
 func (m *MySQLDestination) WriteBatch(ctx context.Context, batch types.GenericBatch) (*adapter.WriteResult, error) {
 	if len(batch.Records) == 0 {
 		return &adapter.WriteResult{}, nil
@@ -98,50 +100,67 @@ func (m *MySQLDestination) WriteBatch(ctx context.Context, batch types.GenericBa
 	}
 	defer tx.Rollback()
 
+	// 1. Prepare Columns (Sorted for Determinism)
+	// Sorting ensures that every batch generates the same SQL string structure,
+	// allowing MySQL to cache the execution plan efficiently.
 	firstData := batch.Records[0].Data
 	cols := make([]string, 0, len(firstData))
 	for k := range firstData {
 		cols = append(cols, k)
 	}
+	sort.Strings(cols)
 
+	// 2. Pre-calculate Row Placeholders
+	// Instead of building "(?, ?, ...)" in the loop, we build it once.
+	// This saves N * Cols string allocations.
+	placeholders := make([]string, len(cols))
+	for i := range placeholders {
+		placeholders[i] = "?"
+	}
+	rowPlaceholder := "(" + strings.Join(placeholders, ", ") + ")"
+
+	// 3. Build Query Header
 	var queryBuilder strings.Builder
-	queryBuilder.WriteString(fmt.Sprintf("INSERT INTO %s (", batch.Resource))
-	
+	// Heuristic pre-allocation: Header + (RowString * Count)
+	estSize := 100 + (len(batch.Records) * (len(rowPlaceholder) + 2))
+	queryBuilder.Grow(estSize)
+
+	queryBuilder.WriteString("INSERT INTO ")
+	queryBuilder.WriteString(batch.Resource)
+	queryBuilder.WriteString(" (")
 	for i, col := range cols {
 		if i > 0 {
 			queryBuilder.WriteString(", ")
 		}
-		queryBuilder.WriteString(fmt.Sprintf("`%s`", col)) 
+		queryBuilder.WriteString("`" + col + "`")
 	}
 	queryBuilder.WriteString(") VALUES ")
 
+	// 4. Flatten Arguments
 	args := make([]interface{}, 0, len(batch.Records)*len(cols))
-	
-	for rIdx, record := range batch.Records {
-		if rIdx > 0 {
+
+	for i, record := range batch.Records {
+		if i > 0 {
 			queryBuilder.WriteString(", ")
 		}
-		queryBuilder.WriteString("(")
-		for cIdx, col := range cols {
-			if cIdx > 0 {
-				queryBuilder.WriteString(", ")
-			}
-			queryBuilder.WriteString("?")
-			
-			// Use Sanitizer
+		// Write the pre-calculated placeholder string
+		queryBuilder.WriteString(rowPlaceholder)
+
+		// Append data in the exact sorted order of cols
+		for _, col := range cols {
 			val := adapter.SanitizeValue(record.Data[col])
 			args = append(args, val)
 		}
-		queryBuilder.WriteString(")")
 	}
 
+	// 5. Execute
 	_, err = tx.ExecContext(ctx, queryBuilder.String(), args...)
 	if err != nil {
 		return &adapter.WriteResult{
 			RowsWritten: 0,
 			RowsFailed:  int64(len(batch.Records)),
 			Errors:      []error{err},
-		}, err 
+		}, err
 	}
 
 	if err := tx.Commit(); err != nil {
@@ -167,7 +186,7 @@ func (m *MySQLDestination) Capabilities() adapter.DestinationCapabilities {
 		RequiresSchema:         true,
 		SupportsTransactions:   true,
 		SupportsBulkInsert:     true,
-		SupportsUpsert:         false, 
+		SupportsUpsert:         false,
 		SupportsSchemaCreation: false,
 		SupportsIdempotent:     false,
 	}
