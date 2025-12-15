@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"fmt"
 	"math/rand"
+	"os"
+	"path/filepath" // Added import
 	"strings"
 	"testing"
 	"time"
@@ -19,7 +21,7 @@ import (
 	"go.mongodb.org/mongo-driver/mongo/options"
 )
 
-// ScaleFactor 0.01 = ~200,000 Rows Total (Sanity Check Volume)
+// ScaleFactor 0.01 = ~200,000 Rows Total
 const ScaleFactor = 0.01
 
 // ExpectedRowVolume returns the total rows generated based on the ScaleFactor
@@ -43,8 +45,8 @@ func NewStressSeeder(dsn string) *StressSeeder {
 	}
 }
 
-// Setup populates Schema AND Data (For Source)
 func (s *StressSeeder) Setup(t testing.TB) {
+	s.prepareSQLite(t) 
 	if s.Scheme == "mongodb" {
 		s.setupMongo(t, true)
 	} else {
@@ -52,12 +54,36 @@ func (s *StressSeeder) Setup(t testing.TB) {
 	}
 }
 
-// SetupSchema populates ONLY Schema (For Destination)
 func (s *StressSeeder) SetupSchema(t testing.TB) {
+	s.prepareSQLite(t) 
 	if s.Scheme == "mongodb" {
 		s.setupMongo(t, false)
 	} else {
 		s.setupSQL(t, false)
+	}
+}
+
+// prepareSQLite cleans up old files AND ensures the directory exists
+func (s *StressSeeder) prepareSQLite(t testing.TB) {
+	if s.Scheme == "sqlite" {
+		path := strings.Replace(s.DSN, "sqlite://", "", 1)
+		// Remove query params if any
+		if idx := strings.Index(path, "?"); idx != -1 {
+			path = path[:idx]
+		}
+
+		// FIX: Ensure the directory exists before creating the file
+		dir := filepath.Dir(path)
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatalf("Failed to create SQLite directory %s: %v", dir, err)
+		}
+
+		// Try removing the main db file
+		_ = os.Remove(path)
+		// Remove potential WAL/SHM files if they exist
+		_ = os.Remove(path + "-wal")
+		_ = os.Remove(path + "-shm")
+		t.Logf("🧹 Cleaned up and prepared SQLite path: %s", path)
 	}
 }
 
@@ -68,13 +94,11 @@ func (s *StressSeeder) setupSQL(t testing.TB, withData bool) {
 	require.NoError(t, err)
 	defer db.Close()
 
-	// 1. DDL: Drop Tables (Reverse order to handle FKs)
 	tables := []string{"order_items", "shipments", "orders", "products", "shipping_providers", "customers", "customer_segments", "audit_logs"}
 	for _, tbl := range tables {
 		s.execSQL(t, db, fmt.Sprintf("DROP TABLE IF EXISTS %s", tbl))
 	}
 
-	// 2. Schema Creation
 	s.execSQL(t, db, `CREATE TABLE customer_segments (id INT PRIMARY KEY, name VARCHAR(50))`)
 	s.execSQL(t, db, `CREATE TABLE shipping_providers (id INT PRIMARY KEY, name VARCHAR(100))`)
 	s.execSQL(t, db, `CREATE TABLE audit_logs (id INT PRIMARY KEY, msg VARCHAR(255))`)
@@ -90,7 +114,6 @@ func (s *StressSeeder) setupSQL(t testing.TB, withData bool) {
 	s.execSQL(t, db, `CREATE TABLE shipments (id INT PRIMARY KEY, order_id INT, tracking_code VARCHAR(100))`)
 	s.execSQL(t, db, `CREATE TABLE order_items (id INT PRIMARY KEY, order_id INT, product_id INT)`)
 
-	// 3. Data Population (Only if withData is true)
 	if withData {
 		s.bulkInsertSQL(t, db, "customer_segments", 100, 2)
 		s.bulkInsertSQL(t, db, "shipping_providers", 1000, 2)
