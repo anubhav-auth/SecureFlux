@@ -36,13 +36,14 @@ func TestGracefulShutdown(t *testing.T) {
 	setupLargeData(t, "postgres", srcDSN, "sigterm_data", true)
 	setupLargeData(t, "mysql", destDSN, "sigterm_data", false)
 
-	// 3. Create Config
+// 3. Create Config
 	configFile := filepath.Join(t.TempDir(), "config.yaml")
 	configContent := fmt.Sprintf(`
 source: "%s"
 dest: "%s"
 batch_size: 500
 workers: 2
+allow_insecure: true  # <--- ADD THIS LINE
 tables:
   include: ["sigterm_data"]
 `, srcDSN, destDSN)
