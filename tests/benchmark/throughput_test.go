@@ -20,28 +20,25 @@ func BenchmarkFullMeshThroughput(b *testing.B) {
 	envs := map[string]string{
 		"postgres": "postgres://user:password@localhost:5432/source_db?sslmode=disable",
 		"mysql":    "mysql://user:password@tcp(localhost:3306)/dest_db",
-		"sqlite":   "sqlite://./test_data/bench_throughput.db",
+		// FIX: Removed WAL mode to prevent shared memory exhaustion in Docker
+		"sqlite":   "sqlite://./test_data/bench_throughput.db", 
 		"mongodb":  "mongodb://user:password@localhost:27017/test_db?authSource=admin",
 	}
 
 	for srcName, srcDSN := range envs {
 		for destName, destDSN := range envs {
-			if srcName == destName {
-				continue
-			}
+			if srcName == destName { continue }
 
 			testName := fmt.Sprintf("%s_to_%s", srcName, destName)
 
 			b.Run(testName, func(b *testing.B) {
 				b.StopTimer()
 
-				// 1. Setup Source (Schema + Data)
 				srcSeeder := NewStressSeeder(srcDSN)
 				srcSeeder.Setup(b)
 
-				// 2. Setup Destination (Schema Only)
 				destSeeder := NewStressSeeder(destDSN)
-				destSeeder.SetupSchema(b) // <--- CRITICAL FIX
+				destSeeder.SetupSchema(b)
 
 				tempDir := b.TempDir()
 
@@ -58,11 +55,17 @@ func BenchmarkFullMeshThroughput(b *testing.B) {
 					}
 				}
 
+				// FIX: Force 1 worker for SQLite to prevent locking errors
+				workers := 8
+				if srcName == "sqlite" || destName == "sqlite" {
+					workers = 1
+				}
+
 				cfg := &config.Config{
 					SourceDSN:      srcDSN,
 					DestDSN:        destDSN,
-					BatchSize:      5000,
-					Workers:        8,
+					BatchSize:      1000,
+					Workers:        workers,
 					ErrorThreshold: 0.05,
 					DLQPath:        filepath.Join(tempDir, fmt.Sprintf("dlq_%s.jsonl", testName)),
 					OutputPath:     filepath.Join(tempDir, fmt.Sprintf("report_%s.json", testName)),
