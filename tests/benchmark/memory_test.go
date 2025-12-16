@@ -70,7 +70,16 @@ func BenchmarkFullMeshMemory(b *testing.B) {
 					AllowInsecure:  true,
 					Mappings:       mappings,
 					Tables: config.TableFilter{
-						Exclude: []string{"audit_logs"},
+						// FIX: Explicitly include only benchmark tables to ignore artifacts from other tests
+						Include: []string{
+							"customer_segments",
+							"shipping_providers",
+							"products",
+							"customers",
+							"orders",
+							"shipments",
+							"order_items",
+						},
 					},
 					Strategies: config.StrategiesConfig{
 						Dependency: "topological",
