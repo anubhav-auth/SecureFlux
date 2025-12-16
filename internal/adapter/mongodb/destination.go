@@ -7,7 +7,6 @@ import (
 
 	"github.com/anubhav-auth/synq/internal/adapter"
 	"github.com/anubhav-auth/synq/internal/types"
-	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/bson/primitive"
 	"go.mongodb.org/mongo-driver/mongo"
 	"go.mongodb.org/mongo-driver/mongo/options"
@@ -30,23 +29,39 @@ func NewMongoDBDestinationFactory(cfg adapter.AdapterConfig) (adapter.Destinatio
 
 func (m *MongoDBDestination) Connect(ctx context.Context, cfg adapter.AdapterConfig) error {
 	clientOpts := options.Client().ApplyURI(cfg.DSN)
-	
-	// Simple parsing logic for DB name
-	trimmed := strings.TrimPrefix(cfg.DSN, "mongodb://")
-	slashIdx := strings.LastIndex(trimmed, "/")
-	if slashIdx == -1 {
-		return fmt.Errorf("database name missing in DSN")
+
+	// OPTIMIZATION: Check config option first, then fallback to DSN parsing
+	if val, ok := cfg.Options["database"]; ok && val != "" {
+		m.database = val
+	} else {
+		// User's parsing logic for DSN
+		trimmed := strings.TrimPrefix(cfg.DSN, "mongodb://")
+		if strings.HasPrefix(cfg.DSN, "mongodb+srv://") {
+			trimmed = strings.TrimPrefix(cfg.DSN, "mongodb+srv://")
+		}
+		
+		slashIdx := strings.LastIndex(trimmed, "/")
+		if slashIdx == -1 {
+			// Default if not found
+			m.database = "test"
+		} else {
+			dbPart := trimmed[slashIdx+1:]
+			if qIdx := strings.Index(dbPart, "?"); qIdx != -1 {
+				dbPart = dbPart[:qIdx]
+			}
+			m.database = dbPart
+		}
 	}
-	dbPart := trimmed[slashIdx+1:]
-	if qIdx := strings.Index(dbPart, "?"); qIdx != -1 {
-		dbPart = dbPart[:qIdx]
-	}
-	m.database = dbPart
 
 	client, err := mongo.Connect(ctx, clientOpts)
 	if err != nil {
 		return fmt.Errorf("mongo connect failed: %w", err)
 	}
+	
+	if err := client.Ping(ctx, nil); err != nil {
+		return fmt.Errorf("mongo ping failed: %w", err)
+	}
+	
 	m.client = client
 	return nil
 }
@@ -63,7 +78,7 @@ func (m *MongoDBDestination) ValidateResource(ctx context.Context, resource stri
 }
 
 func (m *MongoDBDestination) PrepareResource(ctx context.Context, resource string, schema *types.Schema) error {
-	return nil 
+	return nil
 }
 
 func (m *MongoDBDestination) WriteBatch(ctx context.Context, batch types.GenericBatch) (*adapter.WriteResult, error) {
@@ -72,26 +87,51 @@ func (m *MongoDBDestination) WriteBatch(ctx context.Context, batch types.Generic
 	}
 
 	coll := m.client.Database(m.database).Collection(batch.Resource)
-	
-	docs := make([]interface{}, len(batch.Records))
+
+	// OPTIMIZATION: Use BulkWrite with InsertOneModel.
+	// This aligns with standard bulk operations and prepares for potential upsert support later.
+	models := make([]mongo.WriteModel, len(batch.Records))
+
 	for i, rec := range batch.Records {
-		docs[i] = denormalizeData(rec.Data)
+		// OPTIMIZATION: In-place modification of _id.
+		// Previous 'denormalizeData' allocated a new map for every record (O(N) allocs).
+		// Since rec.Data is owned by the batch and recycled after this call, 
+		// modifying it in-place is safe and avoids GC pressure.
+		if val, ok := rec.Data["_id"]; ok {
+			if str, ok := val.(string); ok {
+				// Convert Hex string back to ObjectID for Mongo destination
+				if oid, err := primitive.ObjectIDFromHex(str); err == nil {
+					rec.Data["_id"] = oid
+				}
+			}
+		}
+
+		models[i] = mongo.NewInsertOneModel().SetDocument(rec.Data)
 	}
 
-	opts := options.InsertMany().SetOrdered(false)
-	res, err := coll.InsertMany(ctx, docs, opts)
+	// OPTIMIZATION: SetOrdered(false) enables parallel writes on the server side.
+	opts := options.BulkWrite().SetOrdered(false)
 	
+	res, err := coll.BulkWrite(ctx, models, opts)
+
 	rowsWritten := int64(0)
 	rowsFailed := int64(0)
 	var errs []error
 
 	if res != nil {
-		rowsWritten = int64(len(res.InsertedIDs))
+		rowsWritten = res.InsertedCount
 	}
 
 	if err != nil {
 		if bulkErr, ok := err.(mongo.BulkWriteException); ok {
+			// In unordered writes, some might succeed while others fail.
+			// BulkWriteException contains the specific errors.
 			rowsFailed = int64(len(bulkErr.WriteErrors))
+			// If inserted count is not fully populated by driver on error, 
+			// we can infer it: Total - Failed
+			if rowsWritten == 0 {
+				rowsWritten = int64(len(batch.Records)) - rowsFailed
+			}
 			errs = append(errs, err)
 		} else {
 			rowsFailed = int64(len(batch.Records))
@@ -112,25 +152,9 @@ func (m *MongoDBDestination) Commit(ctx context.Context) error {
 
 func (m *MongoDBDestination) Capabilities() adapter.DestinationCapabilities {
 	return adapter.DestinationCapabilities{
-		RequiresSchema:       false,
-		SupportsTransactions: false,
-		SupportsBulkInsert:   true,
+		RequiresSchema:         false,
+		SupportsTransactions:   false,
+		SupportsBulkInsert:     true,
 		SupportsSchemaCreation: true,
 	}
-}
-
-func denormalizeData(data map[string]interface{}) bson.M {
-	out := make(bson.M, len(data))
-	for k, v := range data {
-		if k == "_id" {
-			if str, ok := v.(string); ok {
-				if oid, err := primitive.ObjectIDFromHex(str); err == nil {
-					out[k] = oid
-					continue
-				}
-			}
-		}
-		out[k] = v
-	}
-	return out
 }
