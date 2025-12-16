@@ -2,7 +2,6 @@ package convert
 
 import (
 	"fmt"
-	"strings"
 	"time"
 )
 
