@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/anubhav-auth/synq/internal/adapter"
@@ -50,6 +51,24 @@ func (m *MySQLDestination) Connect(ctx context.Context, cfg adapter.AdapterConfi
 		return fmt.Errorf("mysql open failed: %w", err)
 	}
 
+	// OPTIMIZATION: Configure Connection Pool
+	maxConns := 25 // Default
+	if val, ok := cfg.Options["max_conns"]; ok {
+		if v, err := strconv.Atoi(val); err == nil && v > 0 {
+			maxConns = v
+		}
+	}
+	
+	maxIdle := 5 // Default
+	if val, ok := cfg.Options["max_idle_conns"]; ok {
+		if v, err := strconv.Atoi(val); err == nil && v > 0 {
+			maxIdle = v
+		}
+	}
+
+	db.SetMaxOpenConns(maxConns)
+	db.SetMaxIdleConns(maxIdle)
+
 	if err := db.PingContext(ctx); err != nil {
 		db.Close()
 		return fmt.Errorf("mysql ping failed: %w", err)
@@ -67,6 +86,7 @@ func (m *MySQLDestination) Close() error {
 }
 
 func (m *MySQLDestination) ValidateResource(ctx context.Context, resource string, schema *types.Schema) error {
+	// ... (Rest of the function remains unchanged)
 	query := `
 		SELECT COUNT(*) 
 		FROM information_schema.tables 
@@ -90,6 +110,7 @@ func (m *MySQLDestination) PrepareResource(ctx context.Context, resource string,
 
 // WriteBatch performs an optimized bulk insert
 func (m *MySQLDestination) WriteBatch(ctx context.Context, batch types.GenericBatch) (*adapter.WriteResult, error) {
+	// ... (Rest of the function remains unchanged, leveraging db.BeginTx which uses the configured pool)
 	if len(batch.Records) == 0 {
 		return &adapter.WriteResult{}, nil
 	}
@@ -100,9 +121,6 @@ func (m *MySQLDestination) WriteBatch(ctx context.Context, batch types.GenericBa
 	}
 	defer tx.Rollback()
 
-	// 1. Prepare Columns (Sorted for Determinism)
-	// Sorting ensures that every batch generates the same SQL string structure,
-	// allowing MySQL to cache the execution plan efficiently.
 	firstData := batch.Records[0].Data
 	cols := make([]string, 0, len(firstData))
 	for k := range firstData {
@@ -110,18 +128,13 @@ func (m *MySQLDestination) WriteBatch(ctx context.Context, batch types.GenericBa
 	}
 	sort.Strings(cols)
 
-	// 2. Pre-calculate Row Placeholders
-	// Instead of building "(?, ?, ...)" in the loop, we build it once.
-	// This saves N * Cols string allocations.
 	placeholders := make([]string, len(cols))
 	for i := range placeholders {
 		placeholders[i] = "?"
 	}
 	rowPlaceholder := "(" + strings.Join(placeholders, ", ") + ")"
 
-	// 3. Build Query Header
 	var queryBuilder strings.Builder
-	// Heuristic pre-allocation: Header + (RowString * Count)
 	estSize := 100 + (len(batch.Records) * (len(rowPlaceholder) + 2))
 	queryBuilder.Grow(estSize)
 
@@ -136,24 +149,20 @@ func (m *MySQLDestination) WriteBatch(ctx context.Context, batch types.GenericBa
 	}
 	queryBuilder.WriteString(") VALUES ")
 
-	// 4. Flatten Arguments
 	args := make([]interface{}, 0, len(batch.Records)*len(cols))
 
 	for i, record := range batch.Records {
 		if i > 0 {
 			queryBuilder.WriteString(", ")
 		}
-		// Write the pre-calculated placeholder string
 		queryBuilder.WriteString(rowPlaceholder)
 
-		// Append data in the exact sorted order of cols
 		for _, col := range cols {
 			val := adapter.SanitizeValue(record.Data[col])
 			args = append(args, val)
 		}
 	}
 
-	// 5. Execute
 	_, err = tx.ExecContext(ctx, queryBuilder.String(), args...)
 	if err != nil {
 		return &adapter.WriteResult{
