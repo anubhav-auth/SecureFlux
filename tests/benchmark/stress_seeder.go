@@ -22,7 +22,7 @@ import (
 )
 
 // ScaleFactor 0.01 = ~200,000 Rows Total
-const ScaleFactor = 0.005
+const ScaleFactor = 0.01
 
 // ExpectedRowVolume returns the total rows generated based on the ScaleFactor
 func ExpectedRowVolume() int64 {
@@ -93,6 +93,21 @@ func (s *StressSeeder) setupSQL(t testing.TB, withData bool) {
 	db, err := sql.Open(s.getDriver(), s.getCleanDSN())
 	require.NoError(t, err)
 	defer db.Close()
+
+	// FIX: Set connection limits to prevent exhaustion
+	db.SetMaxOpenConns(25)
+	db.SetMaxIdleConns(25)
+	db.SetConnMaxLifetime(5 * time.Minute)
+
+	// FIX: Retry mechanism to handle "unexpected EOF" or startup jitter
+	var pingErr error
+	for i := 0; i < 10; i++ {
+		if pingErr = db.Ping(); pingErr == nil {
+			break
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	require.NoError(t, pingErr, "Failed to connect to database %s after retries", s.Scheme)
 
 	tables := []string{"order_items", "shipments", "orders", "products", "shipping_providers", "customers", "customer_segments", "audit_logs"}
 	for _, tbl := range tables {
@@ -314,8 +329,20 @@ func (s *StressSeeder) getDriver() string {
 }
 
 func (s *StressSeeder) getCleanDSN() string {
-	if s.Scheme == "postgres" { return s.DSN }
-	return strings.Replace(s.DSN, s.Scheme+"://", "", 1)
+	if s.Scheme == "postgres" {
+		return s.DSN
+	}
+	dsn := strings.Replace(s.DSN, s.Scheme+"://", "", 1)
+
+	// FIX: MySQL requires parseTime=true to handle time.Time correctly
+	if s.Scheme == "mysql" && !strings.Contains(dsn, "parseTime") {
+		if strings.Contains(dsn, "?") {
+			dsn += "&parseTime=true"
+		} else {
+			dsn += "?parseTime=true"
+		}
+	}
+	return dsn
 }
 
 func (s *StressSeeder) postgresRebind(query string) string {
