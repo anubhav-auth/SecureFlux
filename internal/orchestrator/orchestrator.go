@@ -151,15 +151,19 @@ func Run(ctx context.Context, cfg *config.Config) error {
 	}
 
 	// --- Execution ---
-	batchPool := types.NewBatchPool()
+	// OPTIMIZATION: Removed local BatchPool (types.NewBatchPool()).
+	// We now rely on the Global Batch Pool managed by the 'types' package and used by adapters.
+	// This prevents memory leaks where Source allocates from one pool and Loader returns to another.
+	
 	transformer := pipeline.NewTransformer(cfg.Mappings, cfg.Workers)
 
 	// ExecuteResource function to wrap pipeline logic
 	executeResource := func(resourceName string) error {
 		log.Info().Str("resource", resourceName).Msg("Starting resource migration")
 
-		fetcher := pipeline.NewFetcher(src, batchPool, cfg.BatchSize)
-		loader := pipeline.NewLoader(dest, batchPool, dlqWriter, cfg.ErrorThreshold)
+		// OPTIMIZATION: Pass nil for batchPool. Fetcher/Loader will use the Global Pool.
+		fetcher := pipeline.NewFetcher(src, nil, cfg.BatchSize)
+		loader := pipeline.NewLoader(dest, nil, dlqWriter, cfg.ErrorThreshold)
 
 		dataChan := fetcher.Start(ctx, resourceName)
 		transformChan := transformer.Start(ctx, dataChan)
@@ -209,8 +213,13 @@ func Run(ctx context.Context, cfg *config.Config) error {
 	if plan.ParallelResources {
 		// Parallel Execution
 		var wg sync.WaitGroup
-		// Limit concurrency to avoid resource exhaustion (e.g., max 4 tables at once)
-		sem := make(chan struct{}, 4) 
+		
+		// OPTIMIZATION: Dynamic concurrency limit based on configured workers
+		concurrency := cfg.Workers
+		if concurrency < 1 {
+			concurrency = 1
+		}
+		sem := make(chan struct{}, concurrency) 
 
 		for _, res := range migrationOrder {
 			wg.Add(1)
