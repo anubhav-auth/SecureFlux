@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"fmt"
+	"strconv" // OPTIMIZATION: Added for fast string conversion
 	"strings"
 	"time"
 
@@ -16,7 +17,7 @@ import (
 // PostgresSource implements adapter.SourceAdapter
 type PostgresSource struct {
 	conn          *pgx.Conn
-	batchPool     *types.BatchPool
+	// OPTIMIZATION: Removed local batchPool to use global types.GetBatch()
 	allowInsecure bool
 }
 
@@ -25,7 +26,7 @@ var _ adapter.SourceAdapter = (*PostgresSource)(nil)
 
 func NewPostgresSource() *PostgresSource {
 	return &PostgresSource{
-		batchPool: types.NewBatchPool(),
+		// OPTIMIZATION: No local pool initialization needed
 	}
 }
 
@@ -55,35 +56,34 @@ func (p *PostgresSource) Capabilities() adapter.SourceCapabilities {
 }
 
 func (p *PostgresSource) Connect(ctx context.Context, cfg adapter.AdapterConfig) error {
-    // FIX: Read the option here so it works even when bypassing the factory
-    if val, ok := cfg.Options["allow_insecure"]; ok && val == "true" {
-        p.allowInsecure = true
-    }
+	// FIX: Read the option here so it works even when bypassing the factory
+	if val, ok := cfg.Options["allow_insecure"]; ok && val == "true" {
+		p.allowInsecure = true
+	}
 
-    dsn := cfg.DSN
-    pgCfg, err := pgx.ParseConfig(dsn)
-    if err != nil {
-        return fmt.Errorf("failed to parse DSN: %w", err)
-    }
+	dsn := cfg.DSN
+	pgCfg, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		return fmt.Errorf("failed to parse DSN: %w", err)
+	}
 
-    // Now this check will pass because p.allowInsecure was set above
-    if !p.allowInsecure && strings.Contains(dsn, "sslmode=disable") {
-        return fmt.Errorf("insecure connection (sslmode=disable) rejected; use --allow-insecure to override")
-    }
+	// Now this check will pass because p.allowInsecure was set above
+	if !p.allowInsecure && strings.Contains(dsn, "sslmode=disable") {
+		return fmt.Errorf("insecure connection (sslmode=disable) rejected; use --allow-insecure to override")
+	}
 
-    conn, err := pgx.ConnectConfig(ctx, pgCfg)
-    if err != nil {
-        return fmt.Errorf("postgres connect failed: %w", err)
-    }
+	conn, err := pgx.ConnectConfig(ctx, pgCfg)
+	if err != nil {
+		return fmt.Errorf("postgres connect failed: %w", err)
+	}
 
-    // ... rest of the function (Ping, assignment, etc) matches your existing code
-    if err := conn.Ping(ctx); err != nil {
-        conn.Close(ctx)
-        return fmt.Errorf("postgres ping failed: %w", err)
-    }
+	if err := conn.Ping(ctx); err != nil {
+		conn.Close(ctx)
+		return fmt.Errorf("postgres ping failed: %w", err)
+	}
 
-    p.conn = conn
-    return nil
+	p.conn = conn
+	return nil
 }
 
 func (p *PostgresSource) Close() error {
@@ -95,10 +95,10 @@ func (p *PostgresSource) Close() error {
 
 func (p *PostgresSource) DiscoverResources(ctx context.Context) ([]types.Resource, error) {
 	query := `
-		SELECT table_name 
-		FROM information_schema.tables 
-		WHERE table_schema = 'public' 
-		AND table_type = 'BASE TABLE';`
+        SELECT table_name 
+        FROM information_schema.tables 
+        WHERE table_schema = 'public' 
+        AND table_type = 'BASE TABLE';`
 
 	rows, err := p.conn.Query(ctx, query)
 	if err != nil {
@@ -122,21 +122,21 @@ func (p *PostgresSource) DiscoverResources(ctx context.Context) ([]types.Resourc
 
 func (p *PostgresSource) GetResourceSchema(ctx context.Context, resource string) (*types.Schema, error) {
 	query := `
-		SELECT c.column_name, c.data_type, c.is_nullable, 
-		       CASE WHEN c.ordinal_position = pk.idx THEN 'YES' ELSE 'NO' END as is_pk
-		FROM information_schema.columns c
-		LEFT JOIN (
-			SELECT kcu.table_name, kcu.column_name, kcu.ordinal_position as idx
-			FROM information_schema.key_column_usage kcu
-			JOIN information_schema.table_constraints tc 
-			  ON kcu.constraint_name = tc.constraint_name 
-			  AND kcu.table_schema = tc.table_schema
-			WHERE tc.constraint_type = 'PRIMARY KEY'
-			AND tc.table_schema = 'public'
-		) pk ON c.table_name = pk.table_name AND c.column_name = pk.column_name
-		WHERE c.table_schema = 'public' 
-		AND c.table_name = $1 
-		ORDER BY c.ordinal_position;`
+        SELECT c.column_name, c.data_type, c.is_nullable, 
+               CASE WHEN c.ordinal_position = pk.idx THEN 'YES' ELSE 'NO' END as is_pk
+        FROM information_schema.columns c
+        LEFT JOIN (
+            SELECT kcu.table_name, kcu.column_name, kcu.ordinal_position as idx
+            FROM information_schema.key_column_usage kcu
+            JOIN information_schema.table_constraints tc 
+              ON kcu.constraint_name = tc.constraint_name 
+              AND kcu.table_schema = tc.table_schema
+            WHERE tc.constraint_type = 'PRIMARY KEY'
+            AND tc.table_schema = 'public'
+        ) pk ON c.table_name = pk.table_name AND c.column_name = pk.column_name
+        WHERE c.table_schema = 'public' 
+        AND c.table_name = $1 
+        ORDER BY c.ordinal_position;`
 
 	rows, err := p.conn.Query(ctx, query, resource)
 	if err != nil {
@@ -166,22 +166,22 @@ func (p *PostgresSource) GetResourceSchema(ctx context.Context, resource string)
 
 func (p *PostgresSource) GetDependencies(ctx context.Context) ([]types.Dependency, error) {
 	query := `
-		SELECT
-			kcu.table_name as from_table,
-			ccu.table_name as to_table
-		FROM 
-			information_schema.key_column_usage AS kcu
-		JOIN 
-			information_schema.table_constraints AS tc 
-			ON kcu.constraint_name = tc.constraint_name 
-			AND kcu.table_schema = tc.table_schema
-		JOIN 
-			information_schema.constraint_column_usage AS ccu 
-			ON ccu.constraint_name = tc.constraint_name 
-			AND ccu.table_schema = tc.table_schema
-		WHERE 
-			tc.constraint_type = 'FOREIGN KEY' 
-			AND kcu.table_schema = 'public';`
+        SELECT
+            kcu.table_name as from_table,
+            ccu.table_name as to_table
+        FROM 
+            information_schema.key_column_usage AS kcu
+        JOIN 
+            information_schema.table_constraints AS tc 
+            ON kcu.constraint_name = tc.constraint_name 
+            AND kcu.table_schema = tc.table_schema
+        JOIN 
+            information_schema.constraint_column_usage AS ccu 
+            ON ccu.constraint_name = tc.constraint_name 
+            AND ccu.table_schema = tc.table_schema
+        WHERE 
+            tc.constraint_type = 'FOREIGN KEY' 
+            AND kcu.table_schema = 'public';`
 
 	rows, err := p.conn.Query(ctx, query)
 	if err != nil {
@@ -243,9 +243,11 @@ func (p *PostgresSource) StreamBatches(ctx context.Context, resource string, bat
 				cols[i] = string(fd.Name)
 			}
 
-			batch := p.batchPool.Get()
+			// OPTIMIZATION: Use Global Batch Pool
+			batch := types.GetBatch()
 			batch.Resource = resource
-			batch.BatchID = fmt.Sprintf("%d", time.Now().UnixNano())
+			// OPTIMIZATION: Use strconv for zero-allocation string
+			batch.BatchID = strconv.FormatInt(time.Now().UnixNano(), 10)
 
 			count := 0
 			for rows.Next() {
@@ -259,7 +261,7 @@ func (p *PostgresSource) StreamBatches(ctx context.Context, resource string, bat
 
 				// OPTIMIZATION: Use MapPool (Phase 26)
 				data := types.GetMap()
-				
+
 				for i, col := range cols {
 					val := values[i]
 
@@ -288,7 +290,8 @@ func (p *PostgresSource) StreamBatches(ctx context.Context, resource string, bat
 			rows.Close()
 
 			if count == 0 {
-				p.batchPool.Put(batch)
+				// OPTIMIZATION: Return empty batch to global pool
+				types.PutBatch(batch)
 				break
 			}
 
