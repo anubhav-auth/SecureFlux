@@ -162,8 +162,8 @@ func Run(ctx context.Context, cfg *config.Config) error {
 		log.Info().Str("resource", resourceName).Msg("Starting resource migration")
 
 		// OPTIMIZATION: Pass nil for batchPool. Fetcher/Loader will use the Global Pool.
-		fetcher := pipeline.NewFetcher(src, nil, cfg.BatchSize)
-		loader := pipeline.NewLoader(dest, nil, dlqWriter, cfg.ErrorThreshold, cfg.Workers)
+		fetcher := pipeline.NewFetcher(src, cfg.BatchSize)
+		loader := pipeline.NewLoader(dest, dlqWriter, cfg.ErrorThreshold, cfg.Workers)
 
 		dataChan := fetcher.Start(ctx, resourceName)
 		transformChan := transformer.Start(ctx, dataChan)
