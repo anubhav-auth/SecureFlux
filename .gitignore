@@ -46,3 +46,4 @@ mysql-data/
 *.jsonl
 *.json
 *.db
+project_code.txt
