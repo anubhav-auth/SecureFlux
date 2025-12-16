@@ -52,14 +52,14 @@ func (m *MySQLDestination) Connect(ctx context.Context, cfg adapter.AdapterConfi
 	}
 
 	// OPTIMIZATION: Configure Connection Pool
-	maxConns := 25 // Default
+	maxConns := 25
 	if val, ok := cfg.Options["max_conns"]; ok {
 		if v, err := strconv.Atoi(val); err == nil && v > 0 {
 			maxConns = v
 		}
 	}
 	
-	maxIdle := 5 // Default
+	maxIdle := 5
 	if val, ok := cfg.Options["max_idle_conns"]; ok {
 		if v, err := strconv.Atoi(val); err == nil && v > 0 {
 			maxIdle = v
@@ -86,7 +86,6 @@ func (m *MySQLDestination) Close() error {
 }
 
 func (m *MySQLDestination) ValidateResource(ctx context.Context, resource string, schema *types.Schema) error {
-	// ... (Rest of the function remains unchanged)
 	query := `
 		SELECT COUNT(*) 
 		FROM information_schema.tables 
@@ -108,9 +107,8 @@ func (m *MySQLDestination) PrepareResource(ctx context.Context, resource string,
 	return nil
 }
 
-// WriteBatch performs an optimized bulk insert
+// WriteBatch performs Chunked Bulk Inserts
 func (m *MySQLDestination) WriteBatch(ctx context.Context, batch types.GenericBatch) (*adapter.WriteResult, error) {
-	// ... (Rest of the function remains unchanged, leveraging db.BeginTx which uses the configured pool)
 	if len(batch.Records) == 0 {
 		return &adapter.WriteResult{}, nil
 	}
@@ -121,6 +119,7 @@ func (m *MySQLDestination) WriteBatch(ctx context.Context, batch types.GenericBa
 	}
 	defer tx.Rollback()
 
+	// 1. Prepare Columns (Deterministic Order)
 	firstData := batch.Records[0].Data
 	cols := make([]string, 0, len(firstData))
 	for k := range firstData {
@@ -128,60 +127,84 @@ func (m *MySQLDestination) WriteBatch(ctx context.Context, batch types.GenericBa
 	}
 	sort.Strings(cols)
 
-	placeholders := make([]string, len(cols))
-	for i := range placeholders {
-		placeholders[i] = "?"
+	// 2. Chunking Logic (Limit params per query to avoid max_allowed_packet issues)
+	// MySQL supports many params, but packet size is the limit. 
+	// We conservatively chunk at ~2000 rows or ~30000 params to be safe.
+	const maxParams = 30000
+	numCols := len(cols)
+	if numCols == 0 {
+		return &adapter.WriteResult{RowsWritten: int64(len(batch.Records))}, nil // No-op for empty cols
 	}
-	rowPlaceholder := "(" + strings.Join(placeholders, ", ") + ")"
+	chunkSize := maxParams / numCols
+	if chunkSize < 1 { chunkSize = 1 }
+	if chunkSize > 2000 { chunkSize = 2000 } // Cap at 2000 rows per insert for diminishing returns
 
-	var queryBuilder strings.Builder
-	estSize := 100 + (len(batch.Records) * (len(rowPlaceholder) + 2))
-	queryBuilder.Grow(estSize)
+	rowsWritten := int64(0)
 
-	queryBuilder.WriteString("INSERT INTO ")
-	queryBuilder.WriteString(batch.Resource)
-	queryBuilder.WriteString(" (")
-	for i, col := range cols {
-		if i > 0 {
-			queryBuilder.WriteString(", ")
+	for i := 0; i < len(batch.Records); i += chunkSize {
+		end := i + chunkSize
+		if end > len(batch.Records) {
+			end = len(batch.Records)
 		}
-		queryBuilder.WriteString("`" + col + "`")
-	}
-	queryBuilder.WriteString(") VALUES ")
+		chunk := batch.Records[i:end]
 
-	args := make([]interface{}, 0, len(batch.Records)*len(cols))
-
-	for i, record := range batch.Records {
-		if i > 0 {
-			queryBuilder.WriteString(", ")
+		placeholders := make([]string, len(cols))
+		for j := range placeholders {
+			placeholders[j] = "?"
 		}
-		queryBuilder.WriteString(rowPlaceholder)
+		rowPlaceholder := "(" + strings.Join(placeholders, ", ") + ")"
 
-		for _, col := range cols {
-			val := adapter.SanitizeValue(record.Data[col])
-			args = append(args, val)
+		var queryBuilder strings.Builder
+		// Pre-allocate builder size
+		estSize := 50 + (len(chunk) * (len(rowPlaceholder) + 2))
+		queryBuilder.Grow(estSize)
+
+		queryBuilder.WriteString("INSERT INTO `")
+		queryBuilder.WriteString(batch.Resource)
+		queryBuilder.WriteString("` (")
+		for k, col := range cols {
+			if k > 0 {
+				queryBuilder.WriteString(", ")
+			}
+			queryBuilder.WriteString("`" + col + "`")
 		}
-	}
+		queryBuilder.WriteString(") VALUES ")
 
-	_, err = tx.ExecContext(ctx, queryBuilder.String(), args...)
-	if err != nil {
-		return &adapter.WriteResult{
-			RowsWritten: 0,
-			RowsFailed:  int64(len(batch.Records)),
-			Errors:      []error{err},
-		}, err
+		args := make([]interface{}, 0, len(chunk)*len(cols))
+
+		for k, record := range chunk {
+			if k > 0 {
+				queryBuilder.WriteString(", ")
+			}
+			queryBuilder.WriteString(rowPlaceholder)
+
+			for _, col := range cols {
+				val := adapter.SanitizeValue(record.Data[col])
+				args = append(args, val)
+			}
+		}
+
+		_, err = tx.ExecContext(ctx, queryBuilder.String(), args...)
+		if err != nil {
+			return &adapter.WriteResult{
+				RowsWritten: rowsWritten,
+				RowsFailed:  int64(len(batch.Records)) - rowsWritten,
+				Errors:      []error{err},
+			}, err
+		}
+		rowsWritten += int64(len(chunk))
 	}
 
 	if err := tx.Commit(); err != nil {
 		return &adapter.WriteResult{
-			RowsWritten: 0,
-			RowsFailed:  int64(len(batch.Records)),
+			RowsWritten: rowsWritten,
+			RowsFailed:  0,
 			Errors:      []error{err},
 		}, fmt.Errorf("commit failed: %w", err)
 	}
 
 	return &adapter.WriteResult{
-		RowsWritten: int64(len(batch.Records)),
+		RowsWritten: rowsWritten,
 		RowsFailed:  0,
 	}, nil
 }
