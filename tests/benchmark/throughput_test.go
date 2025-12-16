@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"runtime/debug"
 	"testing"
 
 	"github.com/anubhav-auth/synq/internal/config"
@@ -20,14 +21,16 @@ func BenchmarkFullMeshThroughput(b *testing.B) {
 	envs := map[string]string{
 		"postgres": "postgres://user:password@localhost:5432/source_db?sslmode=disable",
 		"mysql":    "mysql://user:password@tcp(localhost:3306)/dest_db",
-		// FIX: Removed WAL mode to prevent shared memory exhaustion in Docker
-		"sqlite":   "sqlite://./test_data/bench_throughput.db", 
-		"mongodb":  "mongodb://user:password@localhost:27017/test_db?authSource=admin",
+		// FIX: Disable mmap and limit cache to prevent OOM errors
+		"sqlite":  "sqlite://./test_data/bench_throughput.db?_pragma=mmap_size(0)&_pragma=cache_size(-4000)&_pragma=busy_timeout(5000)",
+		"mongodb": "mongodb://user:password@localhost:27017/test_db?authSource=admin",
 	}
 
 	for srcName, srcDSN := range envs {
 		for destName, destDSN := range envs {
-			if srcName == destName { continue }
+			if srcName == destName {
+				continue
+			}
 
 			testName := fmt.Sprintf("%s_to_%s", srcName, destName)
 
@@ -39,6 +42,9 @@ func BenchmarkFullMeshThroughput(b *testing.B) {
 
 				destSeeder := NewStressSeeder(destDSN)
 				destSeeder.SetupSchema(b)
+
+				// Reclaim memory before benchmark
+				debug.FreeOSMemory()
 
 				tempDir := b.TempDir()
 
@@ -55,7 +61,7 @@ func BenchmarkFullMeshThroughput(b *testing.B) {
 					}
 				}
 
-				// FIX: Force 1 worker for SQLite to prevent locking errors
+				// Force 1 worker for SQLite to prevent locking errors
 				workers := 8
 				if srcName == "sqlite" || destName == "sqlite" {
 					workers = 1
@@ -72,7 +78,6 @@ func BenchmarkFullMeshThroughput(b *testing.B) {
 					Mappings:       mappings,
 					AllowInsecure:  true,
 					Tables: config.TableFilter{
-						// FIX: Explicitly include only benchmark tables to ignore artifacts from other tests
 						Include: []string{
 							"customer_segments",
 							"shipping_providers",
@@ -90,6 +95,12 @@ func BenchmarkFullMeshThroughput(b *testing.B) {
 
 				b.StartTimer()
 				for i := 0; i < b.N; i++ {
+					if i > 0 {
+						b.StopTimer()
+						destSeeder.SetupSchema(b)
+						b.StartTimer()
+					}
+
 					err := orchestrator.Run(context.Background(), cfg)
 					assert.NoError(b, err)
 				}

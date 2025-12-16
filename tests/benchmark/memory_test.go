@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"testing"
 
 	"github.com/anubhav-auth/synq/internal/config"
@@ -21,14 +22,16 @@ func BenchmarkFullMeshMemory(b *testing.B) {
 	envs := map[string]string{
 		"postgres": "postgres://user:password@localhost:5432/source_db?sslmode=disable",
 		"mysql":    "mysql://user:password@tcp(localhost:3306)/dest_db",
-		// FIX: Removed WAL mode to prevent shared memory exhaustion in Docker
-		"sqlite":   "sqlite://./test_data/bench_memory.db",
-		"mongodb":  "mongodb://user:password@localhost:27017/test_db?authSource=admin",
+		// FIX: Disable mmap and limit cache to prevent OOM errors during heavy benchmarking
+		"sqlite":  "sqlite://./test_data/bench_memory.db?_pragma=mmap_size(0)&_pragma=cache_size(-4000)&_pragma=busy_timeout(5000)",
+		"mongodb": "mongodb://user:password@localhost:27017/test_db?authSource=admin",
 	}
 
 	for srcName, srcDSN := range envs {
 		for destName, destDSN := range envs {
-			if srcName == destName { continue }
+			if srcName == destName {
+				continue
+			}
 
 			testName := fmt.Sprintf("%s_to_%s", srcName, destName)
 
@@ -40,6 +43,9 @@ func BenchmarkFullMeshMemory(b *testing.B) {
 
 				destSeeder := NewStressSeeder(destDSN)
 				destSeeder.SetupSchema(b)
+
+				// Force aggressive memory reclamation
+				debug.FreeOSMemory()
 
 				tempDir := b.TempDir()
 
@@ -56,21 +62,20 @@ func BenchmarkFullMeshMemory(b *testing.B) {
 					}
 				}
 
-				// FIX: Force 1 worker for SQLite to prevent locking errors
+				// Force 1 worker for SQLite to prevent locking errors
 				workers := 4
 				if srcName == "sqlite" || destName == "sqlite" {
 					workers = 1
 				}
 
 				cfg := &config.Config{
-					SourceDSN:      srcDSN,
-					DestDSN:        destDSN,
-					BatchSize:      1000,
-					Workers:        workers,
-					AllowInsecure:  true,
-					Mappings:       mappings,
+					SourceDSN:     srcDSN,
+					DestDSN:       destDSN,
+					BatchSize:     1000,
+					Workers:       workers,
+					AllowInsecure: true,
+					Mappings:      mappings,
 					Tables: config.TableFilter{
-						// FIX: Explicitly include only benchmark tables to ignore artifacts from other tests
 						Include: []string{
 							"customer_segments",
 							"shipping_providers",
@@ -84,15 +89,22 @@ func BenchmarkFullMeshMemory(b *testing.B) {
 					Strategies: config.StrategiesConfig{
 						Dependency: "topological",
 					},
-					DLQPath:    "/dev/null", 
+					DLQPath:    "/dev/null",
 					OutputPath: filepath.Join(tempDir, "report_mem.json"),
 				}
 
 				runtime.GC()
 				b.ReportAllocs()
 				b.StartTimer()
-				
+
 				for i := 0; i < b.N; i++ {
+					// Clean destination between runs
+					if i > 0 {
+						b.StopTimer()
+						destSeeder.SetupSchema(b)
+						b.StartTimer()
+					}
+
 					err := orchestrator.Run(context.Background(), cfg)
 					assert.NoError(b, err)
 				}

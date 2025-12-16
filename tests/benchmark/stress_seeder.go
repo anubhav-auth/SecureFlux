@@ -22,7 +22,7 @@ import (
 )
 
 // ScaleFactor 0.01 = ~200,000 Rows Total
-const ScaleFactor = 0.01
+const ScaleFactor = 0.005
 
 // ExpectedRowVolume returns the total rows generated based on the ScaleFactor
 func ExpectedRowVolume() int64 {
