@@ -15,22 +15,22 @@ import (
 
 type Loader struct {
 	dest       adapter.DestinationAdapter
-	batchPool  *types.BatchPool
+	// OPTIMIZATION: Removed local batchPool to fix panic (Source uses Global Pool)
 	dlq        *dlq.DLQWriter
 	errorLimit float64
 	totalRows  atomic.Int64
 	failedRows atomic.Int64
-	workers    int // OPTIMIZATION: Added worker count
+	workers    int
 }
 
-// OPTIMIZATION: Accept workers parameter
-func NewLoader(dest adapter.DestinationAdapter, batchPool *types.BatchPool, dlq *dlq.DLQWriter, errorLimit float64, workers int) *Loader {
+// NewLoader creates a new Loader instance.
+// OPTIMIZATION: Removed batchPool arg, added workers count
+func NewLoader(dest adapter.DestinationAdapter, dlq *dlq.DLQWriter, errorLimit float64, workers int) *Loader {
 	if workers < 1 {
 		workers = 1
 	}
 	return &Loader{
 		dest:       dest,
-		batchPool:  batchPool,
 		dlq:        dlq,
 		errorLimit: errorLimit,
 		workers:    workers,
@@ -42,21 +42,21 @@ func (l *Loader) GetStats() (int64, int64) {
 }
 
 func (l *Loader) Start(ctx context.Context, input <-chan *types.GenericBatch) <-chan error {
-	errCh := make(chan error, l.workers) // Buffer for workers
+	errCh := make(chan error, l.workers)
 	var wg sync.WaitGroup
 
-	// OPTIMIZATION: Launch multiple worker goroutines to write in parallel.
-	// This prevents the Loader from being a bottleneck and utilizes the DB connection pools.
+	// OPTIMIZATION: Parallel workers for high throughput
 	for i := 0; i < l.workers; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 
 			for batch := range input {
-				// Stop processing if context is cancelled (e.g., error threshold hit elsewhere)
+				// Handle cancellation
 				select {
 				case <-ctx.Done():
-					l.batchPool.Put(batch) // Ensure we recycle even if skipping
+					// FIX: Use Global Pool to recycle batch memory
+					types.PutBatch(batch)
 					continue
 				default:
 				}
@@ -88,8 +88,8 @@ func (l *Loader) Start(ctx context.Context, input <-chan *types.GenericBatch) <-
 					}
 				}
 
-				// Recycle batch after writing
-				l.batchPool.Put(batch)
+				// FIX: Recycle batch to Global Pool
+				types.PutBatch(batch)
 			}
 		}()
 	}
