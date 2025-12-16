@@ -1,3 +1,4 @@
+// internal/types/pool.go
 package types
 
 import (
@@ -22,10 +23,12 @@ func PutMap(m map[string]interface{}) {
 	if m == nil {
 		return
 	}
-	// Clear the map for reuse
-	for k := range m {
-		delete(m, k)
-	}
+	
+	// OPTIMIZATION: Use Go 1.21 clear() built-in.
+	// This is significantly faster than the previous for-range-delete loop
+	// and is essential for high-throughput map reuse.
+	clear(m)
+	
 	mapPool.Put(m)
 }
 
@@ -39,6 +42,7 @@ func NewBatchPool() *BatchPool {
 		pool: sync.Pool{
 			New: func() interface{} {
 				return &GenericBatch{
+					// Pre-allocating slice capacity is key for performance
 					Records: make([]GenericRecord, 0, 5000),
 				}
 			},
@@ -52,6 +56,7 @@ func (bp *BatchPool) Get() *GenericBatch {
 
 func (bp *BatchPool) Put(b *GenericBatch) {
 	// Recycle maps inside records
+	// Note: GenericRecord is a value type in the slice, but Data is a map (pointer)
 	for _, r := range b.Records {
 		if r.Data != nil {
 			PutMap(r.Data)
@@ -61,8 +66,26 @@ func (bp *BatchPool) Put(b *GenericBatch) {
 	b.BatchID = ""
 	b.Resource = ""
 	b.SourceMeta = SourceMetadata{}
+	
+	// Reset slice length to 0 but keep the underlying capacity.
+	// This prevents re-allocating the [5000]GenericRecord array on the next Get().
 	b.Records = b.Records[:0]
 	b.Errors = b.Errors[:0]
 	
 	bp.pool.Put(b)
+}
+
+// OPTIMIZATION: Global Singleton for cross-component recycling.
+// This ensures Source adapters and the Pipeline share the same memory pool,
+// preventing "split pool" leaks where Source allocates but Loader returns to a different pool.
+var globalBatchPool = NewBatchPool()
+
+// GetBatch retrieves a batch from the global pool
+func GetBatch() *GenericBatch {
+	return globalBatchPool.Get()
+}
+
+// PutBatch returns a batch to the global pool
+func PutBatch(b *GenericBatch) {
+	globalBatchPool.Put(b)
 }
