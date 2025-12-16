@@ -11,14 +11,14 @@ import (
 
 type Fetcher struct {
 	source    adapter.SourceAdapter
-	batchPool *types.BatchPool
+	// OPTIMIZATION: Removed local batchPool (Source uses Global Pool internally)
 	batchSize int
 }
 
-func NewFetcher(source adapter.SourceAdapter, batchPool *types.BatchPool, batchSize int) *Fetcher {
+// Updated Signature: Removed batchPool argument
+func NewFetcher(source adapter.SourceAdapter, batchSize int) *Fetcher {
 	return &Fetcher{
 		source:    source,
-		batchPool: batchPool,
 		batchSize: batchSize,
 	}
 }
@@ -43,15 +43,8 @@ func (f *Fetcher) Start(ctx context.Context, resource string) <-chan *types.Gene
 
 		for batchVal := range stream {
 			// The adapter returns a value (GenericBatch).
-			// We get a pointer from our pool to minimize allocations in the pipeline if we were constructing it,
-			// but here the adapter constructed it.
-			// To maintain the *GenericBatch pipeline contract:
-
-			// 1. Get a pointer wrapper (or use the one from adapter if it returned pointers)
-			// Since current SourceAdapter definition returns values, we copy to heap.
-			// Ideally, SourceAdapter should return pointers or we accept overhead.
-			// For v2 MVP, we simply take address.
-
+			// We get a pointer to pass through the pipeline.
+			// Note: The internal slices in batchVal are already allocated from the Global Pool by the Source.
 			batchPtr := new(types.GenericBatch)
 			*batchPtr = batchVal
 
