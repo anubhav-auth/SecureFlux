@@ -9,10 +9,11 @@ import (
 	"github.com/anubhav-auth/synq/internal/adapter"
 	"github.com/anubhav-auth/synq/internal/types"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool" // CHANGED: Import pgxpool
 )
 
 type PostgresDestination struct {
-	conn          *pgx.Conn
+	pool          *pgxpool.Pool // CHANGED: Use Pool instead of single Conn
 	allowInsecure bool
 
 	// Schema Cache: Table -> Column -> Type
@@ -37,7 +38,9 @@ func NewPostgresDestinationFactory(cfg adapter.AdapterConfig) (adapter.Destinati
 
 func (p *PostgresDestination) Connect(ctx context.Context, cfg adapter.AdapterConfig) error {
 	dsn := cfg.DSN
-	pgCfg, err := pgx.ParseConfig(dsn)
+	
+	// CHANGED: Parse config for Pool (allows setting max_conns in DSN)
+	pgCfg, err := pgxpool.ParseConfig(dsn)
 	if err != nil {
 		return fmt.Errorf("failed to parse DSN: %w", err)
 	}
@@ -46,24 +49,26 @@ func (p *PostgresDestination) Connect(ctx context.Context, cfg adapter.AdapterCo
 		return fmt.Errorf("insecure connection rejected")
 	}
 
-	conn, err := pgx.ConnectConfig(ctx, pgCfg)
+	// CHANGED: Connect using NewWithConfig to create the pool
+	pool, err := pgxpool.NewWithConfig(ctx, pgCfg)
 	if err != nil {
 		return fmt.Errorf("postgres connect failed: %w", err)
 	}
-	p.conn = conn
+	p.pool = pool
 	return nil
 }
 
 func (p *PostgresDestination) Close() error {
-	if p.conn != nil {
-		return p.conn.Close(context.Background())
+	if p.pool != nil {
+		p.pool.Close() // CHANGED: Close the pool
 	}
 	return nil
 }
 
 func (p *PostgresDestination) ValidateResource(ctx context.Context, resource string, schema *types.Schema) error {
 	var count int
-	err := p.conn.QueryRow(ctx, "SELECT COUNT(*) FROM information_schema.tables WHERE table_name = $1", resource).Scan(&count)
+	// CHANGED: Use p.pool to acquire a connection automatically
+	err := p.pool.QueryRow(ctx, "SELECT COUNT(*) FROM information_schema.tables WHERE table_name = $1", resource).Scan(&count)
 	if err != nil {
 		return err
 	}
@@ -85,7 +90,8 @@ func (p *PostgresDestination) cacheSchema(ctx context.Context, table string) err
 		return nil
 	}
 
-	rows, err := p.conn.Query(ctx, "SELECT column_name, data_type FROM information_schema.columns WHERE table_name = $1", table)
+	// CHANGED: Use p.pool
+	rows, err := p.pool.Query(ctx, "SELECT column_name, data_type FROM information_schema.columns WHERE table_name = $1", table)
 	if err != nil {
 		return err
 	}
@@ -112,7 +118,8 @@ func (p *PostgresDestination) WriteBatch(ctx context.Context, batch types.Generi
 		return nil, fmt.Errorf("failed to cache schema: %w", err)
 	}
 
-	tx, err := p.conn.Begin(ctx)
+	// CHANGED: pool.Begin() automatically acquires an idle connection from the pool
+	tx, err := p.pool.Begin(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -137,9 +144,8 @@ func (p *PostgresDestination) WriteBatch(ctx context.Context, batch types.Generi
 		for i, colName := range cols {
 			val := adapter.SanitizeValue(rec.Data[colName])
 
-			// SMART CASTING logic (Preserved from original code)
+			// SMART CASTING logic
 			if targetType, ok := colTypes[colName]; ok {
-				// Boolean Casting
 				if targetType == "boolean" {
 					if iVal, ok := val.(int); ok {
 						val = (iVal != 0)
@@ -153,7 +159,6 @@ func (p *PostgresDestination) WriteBatch(ctx context.Context, batch types.Generi
 					}
 				}
 
-				// Text Casting
 				isText := (targetType == "character varying" || targetType == "text" || targetType == "json" || targetType == "jsonb")
 				if isText {
 					if bVal, ok := val.([]byte); ok {
@@ -161,7 +166,6 @@ func (p *PostgresDestination) WriteBatch(ctx context.Context, batch types.Generi
 					}
 				}
 
-				// Binary Casting
 				if targetType == "bytea" {
 					if sVal, ok := val.(string); ok {
 						val = []byte(sVal)
@@ -174,7 +178,6 @@ func (p *PostgresDestination) WriteBatch(ctx context.Context, batch types.Generi
 	}
 
 	// 3. Execute Bulk Copy
-	// This replaces the loop of individual INSERT statements
 	count, err := tx.CopyFrom(
 		ctx,
 		pgx.Identifier{batch.Resource},
@@ -183,7 +186,6 @@ func (p *PostgresDestination) WriteBatch(ctx context.Context, batch types.Generi
 	)
 
 	if err != nil {
-		// CopyFrom is atomic; if it fails, the whole batch fails.
 		return &adapter.WriteResult{
 			RowsFailed: int64(len(batch.Records)),
 			Errors:     []error{err},
