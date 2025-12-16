@@ -9,16 +9,14 @@ import (
 	"github.com/anubhav-auth/synq/internal/adapter"
 	"github.com/anubhav-auth/synq/internal/types"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool" // CHANGED: Import pgxpool
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 type PostgresDestination struct {
-	pool          *pgxpool.Pool // CHANGED: Use Pool instead of single Conn
+	pool          *pgxpool.Pool
 	allowInsecure bool
-
-	// Schema Cache: Table -> Column -> Type
-	mu          sync.RWMutex
-	columnTypes map[string]map[string]string
+	mu            sync.RWMutex
+	columnTypes   map[string]map[string]string
 }
 
 var _ adapter.DestinationAdapter = (*PostgresDestination)(nil)
@@ -38,8 +36,6 @@ func NewPostgresDestinationFactory(cfg adapter.AdapterConfig) (adapter.Destinati
 
 func (p *PostgresDestination) Connect(ctx context.Context, cfg adapter.AdapterConfig) error {
 	dsn := cfg.DSN
-	
-	// CHANGED: Parse config for Pool (allows setting max_conns in DSN)
 	pgCfg, err := pgxpool.ParseConfig(dsn)
 	if err != nil {
 		return fmt.Errorf("failed to parse DSN: %w", err)
@@ -49,7 +45,6 @@ func (p *PostgresDestination) Connect(ctx context.Context, cfg adapter.AdapterCo
 		return fmt.Errorf("insecure connection rejected")
 	}
 
-	// CHANGED: Connect using NewWithConfig to create the pool
 	pool, err := pgxpool.NewWithConfig(ctx, pgCfg)
 	if err != nil {
 		return fmt.Errorf("postgres connect failed: %w", err)
@@ -60,14 +55,13 @@ func (p *PostgresDestination) Connect(ctx context.Context, cfg adapter.AdapterCo
 
 func (p *PostgresDestination) Close() error {
 	if p.pool != nil {
-		p.pool.Close() // CHANGED: Close the pool
+		p.pool.Close()
 	}
 	return nil
 }
 
 func (p *PostgresDestination) ValidateResource(ctx context.Context, resource string, schema *types.Schema) error {
 	var count int
-	// CHANGED: Use p.pool to acquire a connection automatically
 	err := p.pool.QueryRow(ctx, "SELECT COUNT(*) FROM information_schema.tables WHERE table_name = $1", resource).Scan(&count)
 	if err != nil {
 		return err
@@ -90,7 +84,6 @@ func (p *PostgresDestination) cacheSchema(ctx context.Context, table string) err
 		return nil
 	}
 
-	// CHANGED: Use p.pool
 	rows, err := p.pool.Query(ctx, "SELECT column_name, data_type FROM information_schema.columns WHERE table_name = $1", table)
 	if err != nil {
 		return err
@@ -108,7 +101,7 @@ func (p *PostgresDestination) cacheSchema(ctx context.Context, table string) err
 	return nil
 }
 
-// WriteBatch uses the PostgreSQL COPY protocol for maximum throughput
+// WriteBatch uses the PostgreSQL COPY protocol with Zero-Allocation Streaming
 func (p *PostgresDestination) WriteBatch(ctx context.Context, batch types.GenericBatch) (*adapter.WriteResult, error) {
 	if len(batch.Records) == 0 {
 		return &adapter.WriteResult{}, nil
@@ -118,14 +111,13 @@ func (p *PostgresDestination) WriteBatch(ctx context.Context, batch types.Generi
 		return nil, fmt.Errorf("failed to cache schema: %w", err)
 	}
 
-	// CHANGED: pool.Begin() automatically acquires an idle connection from the pool
 	tx, err := p.pool.Begin(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
 
-	// 1. Prepare Columns based on the first record
+	// 1. Prepare Columns
 	first := batch.Records[0].Data
 	cols := make([]string, 0, len(first))
 	for k := range first {
@@ -136,53 +128,23 @@ func (p *PostgresDestination) WriteBatch(ctx context.Context, batch types.Generi
 	colTypes := p.columnTypes[batch.Resource]
 	p.mu.RUnlock()
 
-	// 2. Prepare Rows for CopyFrom
-	rows := make([][]interface{}, 0, len(batch.Records))
-
-	for _, rec := range batch.Records {
-		vals := make([]interface{}, len(cols))
-		for i, colName := range cols {
-			val := adapter.SanitizeValue(rec.Data[colName])
-
-			// SMART CASTING logic
-			if targetType, ok := colTypes[colName]; ok {
-				if targetType == "boolean" {
-					if iVal, ok := val.(int); ok {
-						val = (iVal != 0)
-					} else if i64Val, ok := val.(int64); ok {
-						val = (i64Val != 0)
-					} else if bVal, ok := val.([]byte); ok {
-						s := string(bVal)
-						val = (s == "1" || s == "true")
-					} else if sVal, ok := val.(string); ok {
-						val = (sVal == "1" || sVal == "true")
-					}
-				}
-
-				isText := (targetType == "character varying" || targetType == "text" || targetType == "json" || targetType == "jsonb")
-				if isText {
-					if bVal, ok := val.([]byte); ok {
-						val = string(bVal)
-					}
-				}
-
-				if targetType == "bytea" {
-					if sVal, ok := val.(string); ok {
-						val = []byte(sVal)
-					}
-				}
-			}
-			vals[i] = val
-		}
-		rows = append(rows, vals)
+	// 2. Create Zero-Alloc Source Iterator
+	// OPTIMIZATION: Instead of allocating [][]interface{} for CopyFromRows,
+	// we use a custom iterator that streams rows on demand.
+	source := &batchSource{
+		records:  batch.Records,
+		cols:     cols,
+		colTypes: colTypes,
+		idx:      -1,
+		values:   make([]interface{}, len(cols)), // Pre-allocated reusable buffer
 	}
 
-	// 3. Execute Bulk Copy
+	// 3. Execute Copy
 	count, err := tx.CopyFrom(
 		ctx,
 		pgx.Identifier{batch.Resource},
 		cols,
-		pgx.CopyFromRows(rows),
+		source, // Streaming interface
 	)
 
 	if err != nil {
@@ -197,6 +159,68 @@ func (p *PostgresDestination) WriteBatch(ctx context.Context, batch types.Generi
 	}
 
 	return &adapter.WriteResult{RowsWritten: count}, nil
+}
+
+// batchSource implements pgx.CopyFromSource for zero-allocation streaming
+type batchSource struct {
+	records  []types.GenericRecord
+	cols     []string
+	colTypes map[string]string
+	idx      int
+	values   []interface{}
+	err      error
+}
+
+func (s *batchSource) Next() bool {
+	s.idx++
+	return s.idx < len(s.records)
+}
+
+func (s *batchSource) Values() ([]interface{}, error) {
+	rec := s.records[s.idx]
+
+	// Reuse s.values slice to avoid allocation per row
+	for i, colName := range s.cols {
+		val := adapter.SanitizeValue(rec.Data[colName])
+
+		// Smart Casting Logic
+		if targetType, ok := s.colTypes[colName]; ok {
+			// Boolean Casting
+			if targetType == "boolean" {
+				if iVal, ok := val.(int); ok {
+					val = (iVal != 0)
+				} else if i64Val, ok := val.(int64); ok {
+					val = (i64Val != 0)
+				} else if bVal, ok := val.([]byte); ok {
+					s := string(bVal)
+					val = (s == "1" || s == "true")
+				} else if sVal, ok := val.(string); ok {
+					val = (sVal == "1" || sVal == "true")
+				}
+			}
+
+			// Text Casting
+			isText := (targetType == "character varying" || targetType == "text" || targetType == "json" || targetType == "jsonb")
+			if isText {
+				if bVal, ok := val.([]byte); ok {
+					val = string(bVal)
+				}
+			}
+
+			// Binary Casting
+			if targetType == "bytea" {
+				if sVal, ok := val.(string); ok {
+					val = []byte(sVal)
+				}
+			}
+		}
+		s.values[i] = val
+	}
+	return s.values, nil
+}
+
+func (s *batchSource) Err() error {
+	return s.err
 }
 
 func (p *PostgresDestination) Commit(ctx context.Context) error { return nil }
