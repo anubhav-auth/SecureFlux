@@ -3,7 +3,7 @@ package postgres
 import (
 	"context"
 	"fmt"
-	"strconv" // OPTIMIZATION: Added for fast string conversion
+	"strconv"
 	"strings"
 	"time"
 
@@ -17,7 +17,6 @@ import (
 // PostgresSource implements adapter.SourceAdapter
 type PostgresSource struct {
 	conn          *pgx.Conn
-	// OPTIMIZATION: Removed local batchPool to use global types.GetBatch()
 	allowInsecure bool
 }
 
@@ -25,9 +24,7 @@ type PostgresSource struct {
 var _ adapter.SourceAdapter = (*PostgresSource)(nil)
 
 func NewPostgresSource() *PostgresSource {
-	return &PostgresSource{
-		// OPTIMIZATION: No local pool initialization needed
-	}
+	return &PostgresSource{}
 }
 
 // Capabilities definition for registration
@@ -43,7 +40,6 @@ var postgresCaps = adapter.SourceCapabilities{
 func init() {
 	adapter.RegisterSource("postgres", "PostgreSQL", postgresCaps, func(cfg adapter.AdapterConfig) (adapter.SourceAdapter, error) {
 		src := NewPostgresSource()
-		// Parse options if needed
 		if val, ok := cfg.Options["allow_insecure"]; ok && val == "true" {
 			src.allowInsecure = true
 		}
@@ -56,7 +52,6 @@ func (p *PostgresSource) Capabilities() adapter.SourceCapabilities {
 }
 
 func (p *PostgresSource) Connect(ctx context.Context, cfg adapter.AdapterConfig) error {
-	// FIX: Read the option here so it works even when bypassing the factory
 	if val, ok := cfg.Options["allow_insecure"]; ok && val == "true" {
 		p.allowInsecure = true
 	}
@@ -67,7 +62,6 @@ func (p *PostgresSource) Connect(ctx context.Context, cfg adapter.AdapterConfig)
 		return fmt.Errorf("failed to parse DSN: %w", err)
 	}
 
-	// Now this check will pass because p.allowInsecure was set above
 	if !p.allowInsecure && strings.Contains(dsn, "sslmode=disable") {
 		return fmt.Errorf("insecure connection (sslmode=disable) rejected; use --allow-insecure to override")
 	}
@@ -243,23 +237,31 @@ func (p *PostgresSource) StreamBatches(ctx context.Context, resource string, bat
 				cols[i] = string(fd.Name)
 			}
 
-			// OPTIMIZATION: Use Global Batch Pool
+			// OPTIMIZATION: Pre-allocate scan destination slices
+			// This replaces rows.Values() which allocates a new slice every row.
+			// By creating 'values' once per batch and scanning into pointers to it,
+			// we avoid allocating []interface{} for every row.
+			values := make([]interface{}, len(cols))
+			scanArgs := make([]interface{}, len(cols))
+			for i := range values {
+				scanArgs[i] = &values[i]
+			}
+
 			batch := types.GetBatch()
 			batch.Resource = resource
-			// OPTIMIZATION: Use strconv for zero-allocation string
 			batch.BatchID = strconv.FormatInt(time.Now().UnixNano(), 10)
 
 			count := 0
 			for rows.Next() {
 				count++
-				values, err := rows.Values()
-				if err != nil {
+				
+				// OPTIMIZATION: Scan into reusable slice instead of rows.Values()
+				if err := rows.Scan(scanArgs...); err != nil {
 					log.Error().Err(err).Msg("failed to scan row values")
 					rows.Close()
 					return
 				}
 
-				// OPTIMIZATION: Use MapPool (Phase 26)
 				data := types.GetMap()
 
 				for i, col := range cols {
@@ -290,7 +292,6 @@ func (p *PostgresSource) StreamBatches(ctx context.Context, resource string, bat
 			rows.Close()
 
 			if count == 0 {
-				// OPTIMIZATION: Return empty batch to global pool
 				types.PutBatch(batch)
 				break
 			}
