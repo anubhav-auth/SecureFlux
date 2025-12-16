@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/anubhav-auth/synq/internal/adapter"
@@ -27,7 +28,7 @@ func NewSQLiteDestinationFactory(cfg adapter.AdapterConfig) (adapter.Destination
 
 func (d *SQLiteDestination) Connect(ctx context.Context, cfg adapter.AdapterConfig) error {
 	dsn := strings.TrimPrefix(cfg.DSN, "sqlite://")
-	
+
 	// FIXED: Use "sqlite" driver name for modernc.org/sqlite
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
@@ -36,15 +37,12 @@ func (d *SQLiteDestination) Connect(ctx context.Context, cfg adapter.AdapterConf
 
 	// OPTIMIZATION: Phase 26 Performance Tuning
 	// 1. WAL Mode: Allows concurrent readers and does not block writers as aggressively.
-	// This is critical for preventing "database is locked" errors when using multiple workers.
 	if _, err := db.ExecContext(ctx, "PRAGMA journal_mode=WAL;"); err != nil {
 		db.Close()
 		return fmt.Errorf("failed to set WAL mode: %w", err)
 	}
 
 	// 2. Synchronous Normal: Faster writes by relaxing fsync requirements.
-	// It is still safe against application crashes, just not OS/Power crashes, 
-	// which is an acceptable tradeoff for migration speed.
 	if _, err := db.ExecContext(ctx, "PRAGMA synchronous=NORMAL;"); err != nil {
 		db.Close()
 		return fmt.Errorf("failed to set synchronous mode: %w", err)
@@ -77,6 +75,7 @@ func (d *SQLiteDestination) PrepareResource(ctx context.Context, resource string
 	return nil
 }
 
+// WriteBatch performs Chunked Bulk Inserts for maximum throughput
 func (d *SQLiteDestination) WriteBatch(ctx context.Context, batch types.GenericBatch) (*adapter.WriteResult, error) {
 	if len(batch.Records) == 0 {
 		return &adapter.WriteResult{}, nil
@@ -88,41 +87,67 @@ func (d *SQLiteDestination) WriteBatch(ctx context.Context, batch types.GenericB
 	}
 	defer tx.Rollback()
 
+	// 1. Prepare Columns (Deterministic Order)
 	first := batch.Records[0].Data
 	cols := make([]string, 0, len(first))
-	placeholders := make([]string, 0, len(first))
 	for k := range first {
 		cols = append(cols, k)
-		placeholders = append(placeholders, "?")
+	}
+	sort.Strings(cols)
+
+	// 2. Calculate Chunk Size
+	// SQLite has a limit on variables per statement (often 32766 or 999 depending on version/build).
+	// We use a safe conservative limit to split the batch into multiple INSERT statements.
+	const maxParams = 30000
+	numCols := len(cols)
+	if numCols == 0 {
+		return &adapter.WriteResult{}, nil
+	}
+	
+	chunkSize := maxParams / numCols
+	if chunkSize < 1 {
+		chunkSize = 1
 	}
 
-	// Use double quotes for identifiers to be standard SQL compliant
-	query := fmt.Sprintf("INSERT INTO \"%s\" (%s) VALUES (%s)",
-		batch.Resource,
-		strings.Join(cols, ","),
-		strings.Join(placeholders, ","))
+	rowsWritten := int64(0)
 
-	stmt, err := tx.PrepareContext(ctx, query)
-	if err != nil {
-		return nil, err
-	}
-	defer stmt.Close()
-
-	var rowsWritten int64
-	for _, rec := range batch.Records {
-		vals := make([]interface{}, len(cols))
-		for i, col := range cols {
-			vals[i] = adapter.SanitizeValue(rec.Data[col])
+	// 3. Process in Chunks
+	for i := 0; i < len(batch.Records); i += chunkSize {
+		end := i + chunkSize
+		if end > len(batch.Records) {
+			end = len(batch.Records)
 		}
-		if _, err := stmt.ExecContext(ctx, vals...); err != nil {
-			// Return partial success if possible
+		chunk := batch.Records[i:end]
+
+		// Build Placeholders: (?,?,?), (?,?,?)
+		rowPlaceholder := "(" + strings.Repeat("?,", numCols-1) + "?)"
+		valPlaceholders := make([]string, len(chunk))
+		for j := range valPlaceholders {
+			valPlaceholders[j] = rowPlaceholder
+		}
+
+		// Flatten Args
+		args := make([]interface{}, 0, len(chunk)*numCols)
+		for _, rec := range chunk {
+			for _, col := range cols {
+				args = append(args, adapter.SanitizeValue(rec.Data[col]))
+			}
+		}
+
+		query := fmt.Sprintf("INSERT INTO \"%s\" (%s) VALUES %s",
+			batch.Resource,
+			strings.Join(cols, ", "),
+			strings.Join(valPlaceholders, ", "),
+		)
+
+		if _, err := tx.ExecContext(ctx, query, args...); err != nil {
 			return &adapter.WriteResult{
 				RowsWritten: rowsWritten,
 				RowsFailed:  int64(len(batch.Records)) - rowsWritten,
 				Errors:      []error{err},
 			}, err
 		}
-		rowsWritten++
+		rowsWritten += int64(len(chunk))
 	}
 
 	if err := tx.Commit(); err != nil {
