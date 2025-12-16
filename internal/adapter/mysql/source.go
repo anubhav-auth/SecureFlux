@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strconv" // OPTIMIZATION: Added for fast string conversion
 	"strings"
 	"time"
 
@@ -17,7 +18,7 @@ import (
 
 type MySQLSource struct {
 	db            *sql.DB
-	batchPool     *types.BatchPool
+	// OPTIMIZATION: Removed local batchPool to use global types.GetBatch()
 	allowInsecure bool
 }
 
@@ -40,7 +41,7 @@ func init() {
 
 func NewMySQLSourceFactory(cfg adapter.AdapterConfig) (adapter.SourceAdapter, error) {
 	src := &MySQLSource{
-		batchPool: types.NewBatchPool(),
+		// OPTIMIZATION: No local pool initialization needed
 	}
 	if val, ok := cfg.Options["allow_insecure"]; ok && val == "true" {
 		src.allowInsecure = true
@@ -101,10 +102,10 @@ func (m *MySQLSource) Close() error {
 
 func (m *MySQLSource) DiscoverResources(ctx context.Context) ([]types.Resource, error) {
 	query := `
-		SELECT table_name 
-		FROM information_schema.tables 
-		WHERE table_schema = DATABASE() 
-		AND table_type = 'BASE TABLE';`
+        SELECT table_name 
+        FROM information_schema.tables 
+        WHERE table_schema = DATABASE() 
+        AND table_type = 'BASE TABLE';`
 
 	rows, err := m.db.QueryContext(ctx, query)
 	if err != nil {
@@ -128,11 +129,11 @@ func (m *MySQLSource) DiscoverResources(ctx context.Context) ([]types.Resource, 
 
 func (m *MySQLSource) GetResourceSchema(ctx context.Context, resource string) (*types.Schema, error) {
 	query := `
-		SELECT column_name, data_type, is_nullable, column_key 
-		FROM information_schema.columns 
-		WHERE table_schema = DATABASE() 
-		AND table_name = ? 
-		ORDER BY ordinal_position;`
+        SELECT column_name, data_type, is_nullable, column_key 
+        FROM information_schema.columns 
+        WHERE table_schema = DATABASE() 
+        AND table_name = ? 
+        ORDER BY ordinal_position;`
 
 	rows, err := m.db.QueryContext(ctx, query, resource)
 	if err != nil {
@@ -162,14 +163,14 @@ func (m *MySQLSource) GetResourceSchema(ctx context.Context, resource string) (*
 
 func (m *MySQLSource) GetDependencies(ctx context.Context) ([]types.Dependency, error) {
 	query := `
-		SELECT 
-			table_name as from_table, 
-			referenced_table_name as to_table 
-		FROM 
-			information_schema.key_column_usage 
-		WHERE 
-			table_schema = DATABASE() 
-			AND referenced_table_name IS NOT NULL;`
+        SELECT 
+            table_name as from_table, 
+            referenced_table_name as to_table 
+        FROM 
+            information_schema.key_column_usage 
+        WHERE 
+            table_schema = DATABASE() 
+            AND referenced_table_name IS NOT NULL;`
 
 	rows, err := m.db.QueryContext(ctx, query)
 	if err != nil {
@@ -218,9 +219,11 @@ func (m *MySQLSource) StreamBatches(ctx context.Context, resource string, batchS
 			readPtrs[i] = &readValues[i]
 		}
 
-		batch := m.batchPool.Get()
+		// OPTIMIZATION: Use Global Batch Pool
+		batch := types.GetBatch()
 		batch.Resource = resource
-		batch.BatchID = fmt.Sprintf("%d", time.Now().UnixNano())
+		// OPTIMIZATION: Use strconv for zero-allocation string
+		batch.BatchID = strconv.FormatInt(time.Now().UnixNano(), 10)
 
 		for rows.Next() {
 			if err := rows.Scan(readPtrs...); err != nil {
@@ -230,7 +233,7 @@ func (m *MySQLSource) StreamBatches(ctx context.Context, resource string, batchS
 
 			// OPTIMIZATION: Use MapPool (Phase 26)
 			data := types.GetMap()
-			
+
 			for i, col := range cols {
 				val := readValues[i]
 
@@ -242,7 +245,7 @@ func (m *MySQLSource) StreamBatches(ctx context.Context, resource string, batchS
 						}
 					}
 				}
-				
+
 				data[col] = val
 			}
 
@@ -260,9 +263,10 @@ func (m *MySQLSource) StreamBatches(ctx context.Context, resource string, batchS
 				case <-ctx.Done():
 					return
 				}
-				batch = m.batchPool.Get()
+				// OPTIMIZATION: Get new batch from global pool
+				batch = types.GetBatch()
 				batch.Resource = resource
-				batch.BatchID = fmt.Sprintf("%d", time.Now().UnixNano())
+				batch.BatchID = strconv.FormatInt(time.Now().UnixNano(), 10)
 			}
 		}
 
@@ -273,7 +277,8 @@ func (m *MySQLSource) StreamBatches(ctx context.Context, resource string, batchS
 				return
 			}
 		} else {
-			m.batchPool.Put(batch)
+			// OPTIMIZATION: Return empty batch to global pool
+			types.PutBatch(batch)
 		}
 	}()
 
