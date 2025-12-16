@@ -69,12 +69,13 @@ func mapTypeSystems(sType, sSys, tSys string, strict bool) (string, error) {
 	switch key {
 	case "postgres->mysql": return mapPostgresToMySQL(sType)
 	case "mysql->postgres": return mapMySQLToPostgres(sType)
-	// SQLite Mappings
 	case "sqlite->postgres": return mapSQLiteToPostgres(sType)
 	case "sqlite->mysql": return mapSQLiteToMySQL(sType)
-	case "postgres->sqlite": return mapStandardToSQLite(sType)
-	case "mysql->sqlite": return mapStandardToSQLite(sType)
-	case "sqlite->sqlite": return sType, nil // Identity
+	case "postgres->sqlite", "mysql->sqlite": return mapStandardToSQLite(sType)
+    // Mongo Mappings
+	case "mongodb->postgres", "mongodb->mysql", "mongodb->sqlite": return "TEXT", nil // Default to text/json
+	case "postgres->mongodb", "mysql->mongodb", "sqlite->mongodb": return "BSON", nil
+	case "sqlite->sqlite", "mongodb->mongodb": return sType, nil // Identity
 	default: return sType, nil
 	}
 }
@@ -84,9 +85,11 @@ func convertValueSystems(val any, sType, sSys, tSys string, strict bool) (any, e
 	switch key {
 	case "postgres->mysql": return convertPostgresToMySQL(val, sType)
 	case "mysql->postgres": return convertMySQLToPostgres(val, sType)
-	// SQLite conversions
 	case "sqlite->postgres", "sqlite->mysql": return convertSQLiteValue(val, tSys)
-	case "postgres->sqlite", "mysql->sqlite": return val, nil // SQLite is flexible
+	case "postgres->sqlite", "mysql->sqlite": return val, nil
+    // Mongo Conversions
+    case "mongodb->postgres", "mongodb->mysql", "mongodb->sqlite": return convertMongoValue(val, tSys)
+    case "postgres->mongodb", "mysql->mongodb", "sqlite->mongodb": return val, nil // Mongo accepts anything
 	default: return val, nil
 	}
 }

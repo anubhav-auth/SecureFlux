@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -16,7 +17,6 @@ import (
 // PostgresSource implements adapter.SourceAdapter
 type PostgresSource struct {
 	conn          *pgx.Conn
-	batchPool     *types.BatchPool
 	allowInsecure bool
 }
 
@@ -24,15 +24,22 @@ type PostgresSource struct {
 var _ adapter.SourceAdapter = (*PostgresSource)(nil)
 
 func NewPostgresSource() *PostgresSource {
-	return &PostgresSource{
-		batchPool: types.NewBatchPool(),
-	}
+	return &PostgresSource{}
+}
+
+// Capabilities definition for registration
+var postgresCaps = adapter.SourceCapabilities{
+	HasSchema:            true,
+	HasDependencies:      true,
+	SupportsCursors:      true,
+	SupportsParallelRead: false,
+	SupportsFilters:      true,
+	StreamsOrdered:       true,
 }
 
 func init() {
-	adapter.RegisterSource("postgres", "PostgreSQL", func(cfg adapter.AdapterConfig) (adapter.SourceAdapter, error) {
+	adapter.RegisterSource("postgres", "PostgreSQL", postgresCaps, func(cfg adapter.AdapterConfig) (adapter.SourceAdapter, error) {
 		src := NewPostgresSource()
-		// Parse options if needed
 		if val, ok := cfg.Options["allow_insecure"]; ok && val == "true" {
 			src.allowInsecure = true
 		}
@@ -41,17 +48,14 @@ func init() {
 }
 
 func (p *PostgresSource) Capabilities() adapter.SourceCapabilities {
-	return adapter.SourceCapabilities{
-		HasSchema:            true,
-		HasDependencies:      true,
-		SupportsCursors:      true,
-		SupportsParallelRead: false,
-		SupportsFilters:      true,
-		StreamsOrdered:       true,
-	}
+	return postgresCaps
 }
 
 func (p *PostgresSource) Connect(ctx context.Context, cfg adapter.AdapterConfig) error {
+	if val, ok := cfg.Options["allow_insecure"]; ok && val == "true" {
+		p.allowInsecure = true
+	}
+
 	dsn := cfg.DSN
 	pgCfg, err := pgx.ParseConfig(dsn)
 	if err != nil {
@@ -85,10 +89,10 @@ func (p *PostgresSource) Close() error {
 
 func (p *PostgresSource) DiscoverResources(ctx context.Context) ([]types.Resource, error) {
 	query := `
-		SELECT table_name 
-		FROM information_schema.tables 
-		WHERE table_schema = 'public' 
-		AND table_type = 'BASE TABLE';`
+        SELECT table_name 
+        FROM information_schema.tables 
+        WHERE table_schema = 'public' 
+        AND table_type = 'BASE TABLE';`
 
 	rows, err := p.conn.Query(ctx, query)
 	if err != nil {
@@ -112,21 +116,21 @@ func (p *PostgresSource) DiscoverResources(ctx context.Context) ([]types.Resourc
 
 func (p *PostgresSource) GetResourceSchema(ctx context.Context, resource string) (*types.Schema, error) {
 	query := `
-		SELECT c.column_name, c.data_type, c.is_nullable, 
-		       CASE WHEN c.ordinal_position = pk.idx THEN 'YES' ELSE 'NO' END as is_pk
-		FROM information_schema.columns c
-		LEFT JOIN (
-			SELECT kcu.table_name, kcu.column_name, kcu.ordinal_position as idx
-			FROM information_schema.key_column_usage kcu
-			JOIN information_schema.table_constraints tc 
-			  ON kcu.constraint_name = tc.constraint_name 
-			  AND kcu.table_schema = tc.table_schema
-			WHERE tc.constraint_type = 'PRIMARY KEY'
-			AND tc.table_schema = 'public'
-		) pk ON c.table_name = pk.table_name AND c.column_name = pk.column_name
-		WHERE c.table_schema = 'public' 
-		AND c.table_name = $1 
-		ORDER BY c.ordinal_position;`
+        SELECT c.column_name, c.data_type, c.is_nullable, 
+               CASE WHEN c.ordinal_position = pk.idx THEN 'YES' ELSE 'NO' END as is_pk
+        FROM information_schema.columns c
+        LEFT JOIN (
+            SELECT kcu.table_name, kcu.column_name, kcu.ordinal_position as idx
+            FROM information_schema.key_column_usage kcu
+            JOIN information_schema.table_constraints tc 
+              ON kcu.constraint_name = tc.constraint_name 
+              AND kcu.table_schema = tc.table_schema
+            WHERE tc.constraint_type = 'PRIMARY KEY'
+            AND tc.table_schema = 'public'
+        ) pk ON c.table_name = pk.table_name AND c.column_name = pk.column_name
+        WHERE c.table_schema = 'public' 
+        AND c.table_name = $1 
+        ORDER BY c.ordinal_position;`
 
 	rows, err := p.conn.Query(ctx, query, resource)
 	if err != nil {
@@ -156,22 +160,22 @@ func (p *PostgresSource) GetResourceSchema(ctx context.Context, resource string)
 
 func (p *PostgresSource) GetDependencies(ctx context.Context) ([]types.Dependency, error) {
 	query := `
-		SELECT
-			kcu.table_name as from_table,
-			ccu.table_name as to_table
-		FROM 
-			information_schema.key_column_usage AS kcu
-		JOIN 
-			information_schema.table_constraints AS tc 
-			ON kcu.constraint_name = tc.constraint_name 
-			AND kcu.table_schema = tc.table_schema
-		JOIN 
-			information_schema.constraint_column_usage AS ccu 
-			ON ccu.constraint_name = tc.constraint_name 
-			AND ccu.table_schema = tc.table_schema
-		WHERE 
-			tc.constraint_type = 'FOREIGN KEY' 
-			AND kcu.table_schema = 'public';`
+        SELECT
+            kcu.table_name as from_table,
+            ccu.table_name as to_table
+        FROM 
+            information_schema.key_column_usage AS kcu
+        JOIN 
+            information_schema.table_constraints AS tc 
+            ON kcu.constraint_name = tc.constraint_name 
+            AND kcu.table_schema = tc.table_schema
+        JOIN 
+            information_schema.constraint_column_usage AS ccu 
+            ON ccu.constraint_name = tc.constraint_name 
+            AND ccu.table_schema = tc.table_schema
+        WHERE 
+            tc.constraint_type = 'FOREIGN KEY' 
+            AND kcu.table_schema = 'public';`
 
 	rows, err := p.conn.Query(ctx, query)
 	if err != nil {
@@ -233,36 +237,41 @@ func (p *PostgresSource) StreamBatches(ctx context.Context, resource string, bat
 				cols[i] = string(fd.Name)
 			}
 
-			batch := p.batchPool.Get()
+			// OPTIMIZATION: Pre-allocate scan destination slices
+			// This replaces rows.Values() which allocates a new slice every row.
+			// By creating 'values' once per batch and scanning into pointers to it,
+			// we avoid allocating []interface{} for every row.
+			values := make([]interface{}, len(cols))
+			scanArgs := make([]interface{}, len(cols))
+			for i := range values {
+				scanArgs[i] = &values[i]
+			}
+
+			batch := types.GetBatch()
 			batch.Resource = resource
-			batch.BatchID = fmt.Sprintf("%d", time.Now().UnixNano())
+			batch.BatchID = strconv.FormatInt(time.Now().UnixNano(), 10)
 
 			count := 0
 			for rows.Next() {
 				count++
-				values, err := rows.Values()
-				if err != nil {
+				
+				// OPTIMIZATION: Scan into reusable slice instead of rows.Values()
+				if err := rows.Scan(scanArgs...); err != nil {
 					log.Error().Err(err).Msg("failed to scan row values")
 					rows.Close()
 					return
 				}
 
-				data := make(map[string]interface{}, len(cols))
+				data := types.GetMap()
+
 				for i, col := range cols {
 					val := values[i]
 
-					// ---------------------------------------------------------
-					// ROBUSTNESS FIX: Normalize Postgres Types
-					// ---------------------------------------------------------
-					// Postgres OID 2950 = UUID
-					// pgx often returns this as [16]uint8. We must convert to string
-					// so downstream JSON/MySQL adapters can handle it.
-					if fds[i].DataTypeOID == 2950 {
+					// Normalize Postgres Types (UUID, etc.)
+					if fds[i].DataTypeOID == 2950 { // UUID OID
 						if b, ok := val.([16]uint8); ok {
-							// Convert raw bytes to UUID string
 							val = uuid.UUID(b).String()
 						} else if bSlice, ok := val.([]byte); ok && len(bSlice) == 16 {
-							// Handle dynamic slice case
 							var bArr [16]byte
 							copy(bArr[:], bSlice)
 							val = uuid.UUID(bArr).String()
@@ -283,7 +292,7 @@ func (p *PostgresSource) StreamBatches(ctx context.Context, resource string, bat
 			rows.Close()
 
 			if count == 0 {
-				p.batchPool.Put(batch)
+				types.PutBatch(batch)
 				break
 			}
 

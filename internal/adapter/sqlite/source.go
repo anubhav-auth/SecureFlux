@@ -4,36 +4,56 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"strings"
+	"strconv"
+	"strings" // FIXED: Added missing import
 	"time"
 
 	"github.com/anubhav-auth/synq/internal/adapter"
 	"github.com/anubhav-auth/synq/internal/types"
-	_ "modernc.org/sqlite" // Pure Go SQLite driver
+	"github.com/rs/zerolog/log"
+	_ "modernc.org/sqlite" // FIXED: Matches your go.mod
 )
 
 type SQLiteSource struct {
-	db        *sql.DB
-	batchPool *types.BatchPool
+	db *sql.DB
+}
+
+var _ adapter.SourceAdapter = (*SQLiteSource)(nil)
+
+var sqliteCaps = adapter.SourceCapabilities{
+	HasSchema:            true,
+	HasDependencies:      true,
+	SupportsCursors:      false,
+	SupportsParallelRead: false,
+	SupportsFilters:      true,
+	StreamsOrdered:       true,
+}
+
+func init() {
+	adapter.RegisterSource("sqlite", "SQLite", sqliteCaps, NewSQLiteSourceFactory)
 }
 
 func NewSQLiteSourceFactory(cfg adapter.AdapterConfig) (adapter.SourceAdapter, error) {
-	src := &SQLiteSource{
-		batchPool: types.NewBatchPool(),
-	}
+	src := &SQLiteSource{}
 	if err := src.Connect(context.Background(), cfg); err != nil {
 		return nil, err
 	}
 	return src, nil
 }
 
+func (s *SQLiteSource) Capabilities() adapter.SourceCapabilities { return sqliteCaps }
+
 func (s *SQLiteSource) Connect(ctx context.Context, cfg adapter.AdapterConfig) error {
+	// FIX: Strip the protocol prefix so the driver gets a valid file path
 	dsn := strings.TrimPrefix(cfg.DSN, "sqlite://")
+
+	// FIXED: Use "sqlite" driver name for modernc.org/sqlite
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return fmt.Errorf("sqlite open failed: %w", err)
 	}
 	if err := db.PingContext(ctx); err != nil {
+		db.Close()
 		return fmt.Errorf("sqlite ping failed: %w", err)
 	}
 	s.db = db
@@ -48,10 +68,10 @@ func (s *SQLiteSource) Close() error {
 }
 
 func (s *SQLiteSource) DiscoverResources(ctx context.Context) ([]types.Resource, error) {
-	query := `SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'`
+	query := `SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%';`
 	rows, err := s.db.QueryContext(ctx, query)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to list tables: %w", err)
 	}
 	defer rows.Close()
 
@@ -67,11 +87,10 @@ func (s *SQLiteSource) DiscoverResources(ctx context.Context) ([]types.Resource,
 }
 
 func (s *SQLiteSource) GetResourceSchema(ctx context.Context, resource string) (*types.Schema, error) {
-	// SQLite PRAGMA returns: cid, name, type, notnull, dflt_value, pk
-	query := fmt.Sprintf("PRAGMA table_info('%s')", resource)
+	query := fmt.Sprintf("PRAGMA table_info(\"%s\")", resource)
 	rows, err := s.db.QueryContext(ctx, query)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to get schema: %w", err)
 	}
 	defer rows.Close()
 
@@ -83,11 +102,9 @@ func (s *SQLiteSource) GetResourceSchema(ctx context.Context, resource string) (
 	for rows.Next() {
 		var cid int
 		var name, dtype string
-		var notnull int
-		var dflt interface{}
-		var pk int
-		
-		if err := rows.Scan(&cid, &name, &dtype, &notnull, &dflt, &pk); err != nil {
+		var notnull, pk int
+		var dfltValue interface{}
+		if err := rows.Scan(&cid, &name, &dtype, &notnull, &dfltValue, &pk); err != nil {
 			return nil, err
 		}
 		schema.Fields[name] = types.FieldType{
@@ -107,31 +124,23 @@ func (s *SQLiteSource) GetDependencies(ctx context.Context) ([]types.Dependency,
 	}
 
 	var deps []types.Dependency
-	for _, t := range tables {
-		// PRAGMA foreign_key_list(table) returns: id, seq, table, from, to, on_update, on_delete, match
-		// We only need the referenced 'table'.
-		query := fmt.Sprintf("PRAGMA foreign_key_list('%s')", t.Name)
+	for _, tbl := range tables {
+		query := fmt.Sprintf("PRAGMA foreign_key_list(\"%s\")", tbl.Name)
 		rows, err := s.db.QueryContext(ctx, query)
 		if err != nil {
-			return nil, err
+			continue
 		}
-		
-		seen := make(map[string]bool)
+		defer rows.Close()
 		for rows.Next() {
 			var id, seq int
-			var toTable, fromCol, toCol, onUp, onDel, match string
-			if err := rows.Scan(&id, &seq, &toTable, &fromCol, &toCol, &onUp, &onDel, &match); err != nil {
-				rows.Close()
-				return nil, err
-			}
-			
-			if !seen[toTable] {
+			var table, from, to, onUpdate, onDelete, match string
+			// Scan into standard types first to avoid scan errors on modernc driver
+			if err := rows.Scan(&id, &seq, &table, &from, &to, &onUpdate, &onDelete, &match); err == nil {
 				deps = append(deps, types.Dependency{
-					From: t.Name, // This table depends on...
-					To:   toTable, // ...this target table
+					From: tbl.Name,
+					To:   table,
 					Type: "foreign_key",
 				})
-				seen[toTable] = true
 			}
 		}
 		rows.Close()
@@ -141,45 +150,53 @@ func (s *SQLiteSource) GetDependencies(ctx context.Context) ([]types.Dependency,
 
 func (s *SQLiteSource) StreamBatches(ctx context.Context, resource string, batchSize int) (<-chan types.GenericBatch, error) {
 	out := make(chan types.GenericBatch, 1)
-	
+
 	go func() {
 		defer close(out)
-		
-		query := fmt.Sprintf("SELECT * FROM '%s'", resource)
+
+		query := fmt.Sprintf("SELECT * FROM \"%s\"", resource)
 		rows, err := s.db.QueryContext(ctx, query)
 		if err != nil {
-			return 
+			log.Error().Err(err).Msg("failed to query table")
+			return
 		}
 		defer rows.Close()
-		
-		cols, _ := rows.Columns()
-		readVals := make([]interface{}, len(cols))
-		readPtrs := make([]interface{}, len(cols))
-		for i := range readVals {
-			readPtrs[i] = &readVals[i]
+
+		cols, err := rows.Columns()
+		if err != nil {
+			log.Error().Err(err).Msg("failed to get columns")
+			return
 		}
 
-		batch := s.batchPool.Get()
+		readValues := make([]interface{}, len(cols))
+		readPtrs := make([]interface{}, len(cols))
+		for i := range readValues {
+			readPtrs[i] = &readValues[i]
+		}
+
+		batch := types.GetBatch()
 		batch.Resource = resource
-		batch.BatchID = fmt.Sprintf("%d", time.Now().UnixNano())
+		batch.BatchID = strconv.FormatInt(time.Now().UnixNano(), 10)
 
 		for rows.Next() {
-			rows.Scan(readPtrs...)
-			data := make(map[string]interface{})
+			if err := rows.Scan(readPtrs...); err != nil {
+				log.Error().Err(err).Msg("failed to scan row")
+				return
+			}
+
+			data := types.GetMap()
 			for i, col := range cols {
-				// Dereference pointers if needed, or take value
-				val := readVals[i]
+				val := readValues[i]
 				if b, ok := val.([]byte); ok {
-					// Convert bytes to string for TEXT columns to be safe JSON
-					// (Optimization: check schema type if available)
 					val = string(b)
 				}
 				data[col] = val
 			}
-			
+
 			batch.Records = append(batch.Records, types.GenericRecord{
 				Resource: resource,
 				Data:     data,
+				Metadata: types.RecordMeta{SourceTimestamp: time.Now()},
 			})
 
 			if len(batch.Records) >= batchSize {
@@ -188,26 +205,22 @@ func (s *SQLiteSource) StreamBatches(ctx context.Context, resource string, batch
 				case <-ctx.Done():
 					return
 				}
-				batch = s.batchPool.Get()
+				batch = types.GetBatch()
 				batch.Resource = resource
-				batch.BatchID = fmt.Sprintf("%d", time.Now().UnixNano())
+				batch.BatchID = strconv.FormatInt(time.Now().UnixNano(), 10)
 			}
 		}
-		
+
 		if len(batch.Records) > 0 {
-			out <- *batch
+			select {
+			case out <- *batch:
+			case <-ctx.Done():
+				return
+			}
 		} else {
-			s.batchPool.Put(batch)
+			types.PutBatch(batch)
 		}
 	}()
-	
-	return out, nil
-}
 
-func (s *SQLiteSource) Capabilities() adapter.SourceCapabilities {
-	return adapter.SourceCapabilities{
-		HasSchema:       true,
-		HasDependencies: true,
-		SupportsCursors: false, // SQLite uses standard iteration
-	}
+	return out, nil
 }

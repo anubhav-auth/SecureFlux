@@ -11,28 +11,23 @@ import (
 
 type Fetcher struct {
 	source    adapter.SourceAdapter
-	batchPool *types.BatchPool
+	// OPTIMIZATION: Removed local batchPool (Source uses Global Pool internally)
 	batchSize int
 }
 
-func NewFetcher(source adapter.SourceAdapter, batchPool *types.BatchPool, batchSize int) *Fetcher {
+// Updated Signature: Removed batchPool argument
+func NewFetcher(source adapter.SourceAdapter, batchSize int) *Fetcher {
 	return &Fetcher{
 		source:    source,
-		batchPool: batchPool,
 		batchSize: batchSize,
 	}
 }
 
 func (f *Fetcher) Start(ctx context.Context, resource string) <-chan *types.GenericBatch {
-	// The adapter now handles the complexity of creating channels and streaming
-	// We just forward the channel, or wrap it if we need to do specific error handling/logging here.
-	// For Phase 17, we bridge the adapter's channel (by value) to a pointer channel or adjust the interface.
-	
-	// Note: SourceAdapter.StreamBatches returns <-chan types.GenericBatch (value).
-	// Our pipeline currently passes *types.GenericBatch (pointer) for pooling efficiency.
-	// We need a small adapter loop here to bridge them.
-	
-	out := make(chan *types.GenericBatch)
+	// OPTIMIZATION: Use a buffered channel (Prefetching).
+	// Size 10 allows the source to read ahead up to 10 batches while
+	// the pipeline is busy processing/writing. This smooths out IO latency spikes.
+	out := make(chan *types.GenericBatch, 10)
 
 	go func() {
 		defer close(out)
@@ -47,19 +42,12 @@ func (f *Fetcher) Start(ctx context.Context, resource string) <-chan *types.Gene
 		}
 
 		for batchVal := range stream {
-			// The adapter returns a value (GenericBatch). 
-			// We get a pointer from our pool to minimize allocations in the pipeline if we were constructing it,
-			// but here the adapter constructed it. 
-			// To maintain the *GenericBatch pipeline contract:
-			
-			// 1. Get a pointer wrapper (or use the one from adapter if it returned pointers)
-			// Since current SourceAdapter definition returns values, we copy to heap.
-			// Ideally, SourceAdapter should return pointers or we accept overhead. 
-			// For v2 MVP, we simply take address.
-			
+			// The adapter returns a value (GenericBatch).
+			// We get a pointer to pass through the pipeline.
+			// Note: The internal slices in batchVal are already allocated from the Global Pool by the Source.
 			batchPtr := new(types.GenericBatch)
 			*batchPtr = batchVal
-			
+
 			select {
 			case out <- batchPtr:
 			case <-ctx.Done():

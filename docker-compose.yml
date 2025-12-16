@@ -31,3 +31,17 @@ services:
       interval: 5s
       timeout: 5s
       retries: 5
+
+  mongo:
+    image: mongo:6.0
+    container_name: synq-mongo
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: user
+      MONGO_INITDB_ROOT_PASSWORD: password
+    ports:
+      - "27017:27017"
+    healthcheck:
+      test: echo 'db.runCommand("ping").ok' | mongosh localhost:27017/test --quiet
+      interval: 5s
+      timeout: 5s
+      retries: 5

@@ -1,0 +1,62 @@
+package {{.PackageName}}
+
+import (
+	"context"
+	
+	"github.com/anubhav-auth/synq/internal/adapter"
+	"github.com/anubhav-auth/synq/internal/types"
+)
+
+type {{.Name}}Destination struct {
+	// Add client fields
+}
+
+// New{{.Name}}Destination creates a new destination instance.
+// Requirement: Phase 25 - Scaffolding
+func New{{.Name}}Destination(cfg adapter.AdapterConfig) (adapter.DestinationAdapter, error) {
+	d := &{{.Name}}Destination{}
+	if err := d.Connect(context.Background(), cfg); err != nil {
+		return nil, err
+	}
+	return d, nil
+}
+
+func (d *{{.Name}}Destination) Connect(ctx context.Context, cfg adapter.AdapterConfig) error {
+	// TODO: Implement connection logic
+	return nil
+}
+
+func (d *{{.Name}}Destination) Close() error {
+	// TODO: Implement cleanup
+	return nil
+}
+
+func (d *{{.Name}}Destination) ValidateResource(ctx context.Context, resource string, schema *types.Schema) error {
+	// TODO: Check if the destination table/collection exists
+	return nil
+}
+
+func (d *{{.Name}}Destination) PrepareResource(ctx context.Context, resource string, schema *types.Schema) error {
+	// TODO: Create table/collection if it doesn't exist (optional)
+	return nil
+}
+
+func (d *{{.Name}}Destination) WriteBatch(ctx context.Context, batch types.GenericBatch) (*adapter.WriteResult, error) {
+	// TODO: Implement bulk write logic
+	return &adapter.WriteResult{
+		RowsWritten: int64(len(batch.Records)),
+	}, nil
+}
+
+func (d *{{.Name}}Destination) Commit(ctx context.Context) error {
+	// TODO: Commit transaction if supported
+	return nil
+}
+
+func (d *{{.Name}}Destination) Capabilities() adapter.DestinationCapabilities {
+	return adapter.DestinationCapabilities{
+		RequiresSchema:       false,
+		SupportsTransactions: false,
+		SupportsBulkInsert:   true,
+	}
+}

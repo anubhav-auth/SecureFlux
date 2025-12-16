@@ -1,9 +1,38 @@
+// internal/types/pool.go
 package types
 
-import "sync"
+import (
+	"sync"
+)
+
+// MapPool reduces GC pressure by recycling map[string]interface{}
+var mapPool = sync.Pool{
+	New: func() interface{} {
+		// Pre-allocate decent size to avoid growth resizing
+		return make(map[string]interface{}, 32)
+	},
+}
+
+// GetMap retrieves a map from the pool
+func GetMap() map[string]interface{} {
+	return mapPool.Get().(map[string]interface{})
+}
+
+// PutMap clears and returns a map to the pool
+func PutMap(m map[string]interface{}) {
+	if m == nil {
+		return
+	}
+	
+	// OPTIMIZATION: Use Go 1.21 clear() built-in.
+	// This is significantly faster than the previous for-range-delete loop
+	// and is essential for high-throughput map reuse.
+	clear(m)
+	
+	mapPool.Put(m)
+}
 
 // BatchPool manages reusable GenericBatch objects.
-// Requirement: Phase 11 Deliverables 
 type BatchPool struct {
 	pool sync.Pool
 }
@@ -12,8 +41,8 @@ func NewBatchPool() *BatchPool {
 	return &BatchPool{
 		pool: sync.Pool{
 			New: func() interface{} {
-				// Pre-allocate slice capacity to reduce re-allocations
 				return &GenericBatch{
+					// Pre-allocating slice capacity is key for performance
 					Records: make([]GenericRecord, 0, 5000),
 				}
 			},
@@ -26,50 +55,37 @@ func (bp *BatchPool) Get() *GenericBatch {
 }
 
 func (bp *BatchPool) Put(b *GenericBatch) {
-	// Clear data to prevent leaks before returning to pool
+	// Recycle maps inside records
+	// Note: GenericRecord is a value type in the slice, but Data is a map (pointer)
+	for _, r := range b.Records {
+		if r.Data != nil {
+			PutMap(r.Data)
+		}
+	}
+
 	b.BatchID = ""
 	b.Resource = ""
 	b.SourceMeta = SourceMetadata{}
 	
-	// Clear records but keep capacity
-	// Note: We should ideally loop and clear maps inside records if we want 
-	// total memory release, but clearing the slice length is often sufficient 
-	// for batch processing where old maps will be GC'd.
+	// Reset slice length to 0 but keep the underlying capacity.
+	// This prevents re-allocating the [5000]GenericRecord array on the next Get().
 	b.Records = b.Records[:0]
 	b.Errors = b.Errors[:0]
 	
 	bp.pool.Put(b)
 }
 
-// RecordPool manages reusable GenericRecord objects (optional optimization).
-// Requirement: Phase 11 Deliverables [cite: 931]
-type RecordPool struct {
-	pool sync.Pool
+// OPTIMIZATION: Global Singleton for cross-component recycling.
+// This ensures Source adapters and the Pipeline share the same memory pool,
+// preventing "split pool" leaks where Source allocates but Loader returns to a different pool.
+var globalBatchPool = NewBatchPool()
+
+// GetBatch retrieves a batch from the global pool
+func GetBatch() *GenericBatch {
+	return globalBatchPool.Get()
 }
 
-func NewRecordPool() *RecordPool {
-	return &RecordPool{
-		pool: sync.Pool{
-			New: func() interface{} {
-				return &GenericRecord{
-					Data: make(map[string]interface{}),
-				}
-			},
-		},
-	}
-}
-
-func (rp *RecordPool) Get() *GenericRecord {
-	return rp.pool.Get().(*GenericRecord)
-}
-
-func (rp *RecordPool) Put(r *GenericRecord) {
-	r.ID = ""
-	r.Resource = ""
-	r.RawBytes = nil
-	// Clear map
-	for k := range r.Data {
-		delete(r.Data, k)
-	}
-	rp.pool.Put(r)
+// PutBatch returns a batch to the global pool
+func PutBatch(b *GenericBatch) {
+	globalBatchPool.Put(b)
 }

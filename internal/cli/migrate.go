@@ -1,8 +1,11 @@
+// internal/cli/migrate.go
 package cli
 
 import (
 	"context"
 	"os"
+	"os/signal" // NEW
+	"syscall"    // NEW
 
 	"github.com/anubhav-auth/synq/internal/config"
 	"github.com/anubhav-auth/synq/internal/orchestrator"
@@ -40,7 +43,16 @@ var migrateCmd = &cobra.Command{
 			log.Fatal().Msg("Destination DSN is required (use --dest or config file)")
 		}
 
-		if err := orchestrator.Run(context.Background(), cfg); err != nil {
+		// Create a context that is cancelled when SIGINT or SIGTERM is received.
+		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer cancel()
+
+		if err := orchestrator.Run(ctx, cfg); err != nil {
+			// If the error is due to the context being cancelled (graceful shutdown)
+			if ctx.Err() == context.Canceled {
+				log.Info().Msg("Migration cancelled by user/signal, exiting cleanly")
+				return
+			}
 			log.Fatal().Err(err).Msg("Migration failed")
 		}
 	},
@@ -71,8 +83,8 @@ func bindFlags(cmd *cobra.Command) {
 	viper.BindPFlag("output", cmd.Flags().Lookup("output"))
 	viper.BindPFlag("quiet", cmd.Flags().Lookup("quiet"))
 	viper.BindPFlag("log_level", cmd.Flags().Lookup("log-level"))
-    // FIX 2: Bind allow-insecure
-    viper.BindPFlag("allow_insecure", cmd.Flags().Lookup("allow-insecure"))
+	viper.BindPFlag("allow_insecure", cmd.Flags().Lookup("allow-insecure"))
+	viper.BindPFlag("strategies.dependency", cmd.Flags().Lookup("strategy"))
 }
 
 func init() {
@@ -89,6 +101,6 @@ func init() {
 	migrateCmd.Flags().String("output", "migration_report.json", "Summary report output path")
 	migrateCmd.Flags().Bool("quiet", false, "Suppress progress output")
 	migrateCmd.Flags().String("log-level", "info", "Log level (debug, info, warn, error)")
-    // FIX 2: Add flag definition
-    migrateCmd.Flags().Bool("allow-insecure", false, "Allow non-TLS database connections")
+	migrateCmd.Flags().Bool("allow-insecure", false, "Allow non-TLS database connections")
+	migrateCmd.Flags().String("strategy", "auto", "Dependency resolution strategy (auto|topological|alphabetical|explicit|none)")
 }

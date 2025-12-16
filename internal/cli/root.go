@@ -1,3 +1,4 @@
+// internal/cli/root.go
 package cli
 
 import (
@@ -18,6 +19,11 @@ func Execute() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+}
+
+// GetRootCommand exposes the root command for testing purposes.
+func GetRootCommand() *cobra.Command {
+	return rootCmd
 }
 
 func init() {

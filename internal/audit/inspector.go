@@ -10,74 +10,66 @@ import (
 )
 
 type Inspector struct {
-	adapter adapter.DBAdapter
+	adapter adapter.SourceAdapter
 	report  *Report
 }
 
-func NewInspector(db adapter.DBAdapter, sourceDSN string) *Inspector {
+func NewInspector(src adapter.SourceAdapter, sourceDSN string) *Inspector {
 	return &Inspector{
-		adapter: db,
+		adapter: src,
 		report:  NewReport(sourceDSN),
 	}
 }
 
 func (i *Inspector) Run(ctx context.Context) error {
-	tables, err := i.adapter.GetTables(ctx)
+	// 1. Discover Resources
+	log.Info().Msg("Discovering resources...")
+	resources, err := i.adapter.DiscoverResources(ctx)
 	if err != nil {
-		return fmt.Errorf("failed to get tables: %w", err)
+		return fmt.Errorf("failed to discover resources: %w", err)
 	}
-	i.report.TablesScanned = len(tables)
+	i.report.TablesScanned = len(resources)
+	log.Info().Int("count", len(resources)).Msg("Resources found")
 
-	// For MVP audit, we can run sequentially or use a simple worker group.
-	// Let's go sequential for simplicity as strictly required by Phase 9 scope,
-	// but using the existing cursor logic is efficient.
-	
 	var totalRows atomic.Int64
 
-	for _, table := range tables {
-		log.Info().Str("table", table).Msg("Auditing table")
-		
-		rows, err := i.adapter.OpenCursor(ctx, table)
+	// 2. Iterate over every resource
+	for _, res := range resources {
+		log.Info().Str("resource", res.Name).Msg("Auditing resource")
+
+		// 3. Stream data (using batch size 1000 for efficiency)
+		stream, err := i.adapter.StreamBatches(ctx, res.Name, 1000)
 		if err != nil {
-			log.Error().Err(err).Str("table", table).Msg("Failed to open cursor")
+			log.Error().Err(err).Str("resource", res.Name).Msg("Failed to start stream")
 			continue
 		}
-		defer rows.Close()
 
-		cols, err := rows.Columns()
-		if err != nil {
-			rows.Close()
-			return err
-		}
-
-		// Row iteration
 		rowCount := 0
-		for rows.Next() {
-			rowCount++
-			// Helper to scan into interface{}
-			values := make([]interface{}, len(cols))
-			valuePtrs := make([]interface{}, len(cols))
-			for idx := range values {
-				valuePtrs[idx] = &values[idx]
-			}
-			
-			if err := rows.Scan(valuePtrs...); err != nil {
-				log.Error().Err(err).Msg("Scan error")
-				break
-			}
+		
+		// 4. Process Batches
+		for batch := range stream {
+			for _, record := range batch.Records {
+				rowCount++
+				
+				// FLATTEN nested structures to reach deep fields (e.g. payment.card)
+				flatData := make(map[string]interface{})
+				flatten(record.Data, "", flatData)
 
-			// Analyze columns
-			for idx, val := range values {
-				if val == nil {
-					continue
-				}
-				if pattern := Match(val); pattern != "" {
-					i.report.AddFinding(table, cols[idx], pattern)
+				// Inspect every flattened field
+				for col, val := range flatData {
+					if val == nil {
+						continue
+					}
+					
+					if pattern := Match(val); pattern != "" {
+						i.report.AddFinding(res.Name, col, pattern)
+					}
 				}
 			}
 		}
+		
 		totalRows.Add(int64(rowCount))
-		rows.Close() // Close early
+		log.Debug().Str("resource", res.Name).Int("rows", rowCount).Msg("Resource scan complete")
 	}
 
 	i.report.RowsScanned = totalRows.Load()
@@ -86,4 +78,32 @@ func (i *Inspector) Run(ctx context.Context) error {
 
 func (i *Inspector) SaveReport(path string) error {
 	return i.report.WriteToFile(path)
+}
+
+// flatten recursively converts nested maps and arrays into dot-notation keys.
+// e.g., { "payment": { "card": "123" } } -> { "payment.card": "123" }
+// e.g., { "users": ["a", "b"] } -> { "users[0]": "a", "users[1]": "b" }
+func flatten(data map[string]interface{}, prefix string, result map[string]interface{}) {
+	for k, v := range data {
+		key := k
+		if prefix != "" {
+			key = prefix + "." + k
+		}
+
+		switch child := v.(type) {
+		case map[string]interface{}:
+			flatten(child, key, result)
+		case []interface{}:
+			for i, item := range child {
+				arrayKey := fmt.Sprintf("%s[%d]", key, i)
+				if nestedMap, ok := item.(map[string]interface{}); ok {
+					flatten(nestedMap, arrayKey, result)
+				} else {
+					result[arrayKey] = item
+				}
+			}
+		default:
+			result[key] = v
+		}
+	}
 }

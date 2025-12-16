@@ -1,10 +1,11 @@
-// internal/adapter/mysql/destination.go
 package mysql
 
 import (
 	"context"
 	"database/sql"
 	"fmt"
+	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/anubhav-auth/synq/internal/adapter"
@@ -17,12 +18,7 @@ type MySQLDestination struct {
 	allowInsecure bool
 }
 
-// Ensure interface compliance
 var _ adapter.DestinationAdapter = (*MySQLDestination)(nil)
-
-func init() {
-	adapter.RegisterDestination("mysql", "MySQL", NewMySQLDestinationFactory)
-}
 
 func NewMySQLDestinationFactory(cfg adapter.AdapterConfig) (adapter.DestinationAdapter, error) {
 	dest := &MySQLDestination{}
@@ -37,18 +33,15 @@ func NewMySQLDestinationFactory(cfg adapter.AdapterConfig) (adapter.DestinationA
 
 func (m *MySQLDestination) Connect(ctx context.Context, cfg adapter.AdapterConfig) error {
 	dsn := cfg.DSN
-	
-	// Security check (mirrors v1 logic)
+
 	if !m.allowInsecure {
 		hasTLS := strings.Contains(dsn, "tls=")
 		tlsDisabled := strings.Contains(dsn, "tls=false")
 		if !hasTLS || tlsDisabled {
-			return fmt.Errorf("insecure connection rejected (missing or disabled 'tls' param); use --allow-insecure to override")
+			return fmt.Errorf("insecure connection rejected; use --allow-insecure to override")
 		}
 	}
 
-	// Strip scheme if present (e.g., "mysql://user:pass@tcp...")
-	// The driver expects "user:pass@tcp..."
 	if strings.HasPrefix(dsn, "mysql://") {
 		dsn = strings.TrimPrefix(dsn, "mysql://")
 	}
@@ -57,6 +50,24 @@ func (m *MySQLDestination) Connect(ctx context.Context, cfg adapter.AdapterConfi
 	if err != nil {
 		return fmt.Errorf("mysql open failed: %w", err)
 	}
+
+	// OPTIMIZATION: Configure Connection Pool
+	maxConns := 25
+	if val, ok := cfg.Options["max_conns"]; ok {
+		if v, err := strconv.Atoi(val); err == nil && v > 0 {
+			maxConns = v
+		}
+	}
+	
+	maxIdle := 5
+	if val, ok := cfg.Options["max_idle_conns"]; ok {
+		if v, err := strconv.Atoi(val); err == nil && v > 0 {
+			maxIdle = v
+		}
+	}
+
+	db.SetMaxOpenConns(maxConns)
+	db.SetMaxIdleConns(maxIdle)
 
 	if err := db.PingContext(ctx); err != nil {
 		db.Close()
@@ -75,13 +86,12 @@ func (m *MySQLDestination) Close() error {
 }
 
 func (m *MySQLDestination) ValidateResource(ctx context.Context, resource string, schema *types.Schema) error {
-	// Simple check: does the table exist?
 	query := `
 		SELECT COUNT(*) 
 		FROM information_schema.tables 
 		WHERE table_schema = DATABASE() 
 		AND table_name = ?`
-	
+
 	var count int
 	err := m.db.QueryRowContext(ctx, query, resource).Scan(&count)
 	if err != nil {
@@ -94,83 +104,107 @@ func (m *MySQLDestination) ValidateResource(ctx context.Context, resource string
 }
 
 func (m *MySQLDestination) PrepareResource(ctx context.Context, resource string, schema *types.Schema) error {
-	// v2.0: No-op (Schema creation not supported in MVP v2, user must pre-create)
 	return nil
 }
 
+// WriteBatch performs Chunked Bulk Inserts
 func (m *MySQLDestination) WriteBatch(ctx context.Context, batch types.GenericBatch) (*adapter.WriteResult, error) {
 	if len(batch.Records) == 0 {
 		return &adapter.WriteResult{}, nil
 	}
 
-	// Begin Transaction
 	tx, err := m.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to begin transaction: %w", err)
 	}
-	// Defer rollback in case of panic or error return; Commit will override this
 	defer tx.Rollback()
 
-	// 1. Extract Columns from first record (assuming uniform batch)
+	// 1. Prepare Columns (Deterministic Order)
 	firstData := batch.Records[0].Data
 	cols := make([]string, 0, len(firstData))
 	for k := range firstData {
 		cols = append(cols, k)
 	}
+	sort.Strings(cols)
 
-	// 2. Build Query
-	var queryBuilder strings.Builder
-	queryBuilder.WriteString(fmt.Sprintf("INSERT INTO %s (", batch.Resource))
-	
-	for i, col := range cols {
-		if i > 0 {
-			queryBuilder.WriteString(", ")
-		}
-		queryBuilder.WriteString(fmt.Sprintf("`%s`", col)) 
+	// 2. Chunking Logic (Limit params per query to avoid max_allowed_packet issues)
+	// MySQL supports many params, but packet size is the limit. 
+	// We conservatively chunk at ~2000 rows or ~30000 params to be safe.
+	const maxParams = 30000
+	numCols := len(cols)
+	if numCols == 0 {
+		return &adapter.WriteResult{RowsWritten: int64(len(batch.Records))}, nil // No-op for empty cols
 	}
-	queryBuilder.WriteString(") VALUES ")
+	chunkSize := maxParams / numCols
+	if chunkSize < 1 { chunkSize = 1 }
+	if chunkSize > 2000 { chunkSize = 2000 } // Cap at 2000 rows per insert for diminishing returns
 
-	args := make([]interface{}, 0, len(batch.Records)*len(cols))
-	
-	for rIdx, record := range batch.Records {
-		if rIdx > 0 {
-			queryBuilder.WriteString(", ")
+	rowsWritten := int64(0)
+
+	for i := 0; i < len(batch.Records); i += chunkSize {
+		end := i + chunkSize
+		if end > len(batch.Records) {
+			end = len(batch.Records)
 		}
-		queryBuilder.WriteString("(")
-		for cIdx, col := range cols {
-			if cIdx > 0 {
+		chunk := batch.Records[i:end]
+
+		placeholders := make([]string, len(cols))
+		for j := range placeholders {
+			placeholders[j] = "?"
+		}
+		rowPlaceholder := "(" + strings.Join(placeholders, ", ") + ")"
+
+		var queryBuilder strings.Builder
+		// Pre-allocate builder size
+		estSize := 50 + (len(chunk) * (len(rowPlaceholder) + 2))
+		queryBuilder.Grow(estSize)
+
+		queryBuilder.WriteString("INSERT INTO `")
+		queryBuilder.WriteString(batch.Resource)
+		queryBuilder.WriteString("` (")
+		for k, col := range cols {
+			if k > 0 {
 				queryBuilder.WriteString(", ")
 			}
-			queryBuilder.WriteString("?")
-			
-			// Handle potential missing keys in subsequent records (though unlikely in batches)
-			val := record.Data[col]
-			args = append(args, val)
+			queryBuilder.WriteString("`" + col + "`")
 		}
-		queryBuilder.WriteString(")")
-	}
+		queryBuilder.WriteString(") VALUES ")
 
-	// 3. Execute
-	_, err = tx.ExecContext(ctx, queryBuilder.String(), args...)
-	if err != nil {
-		// Transaction failed; entire batch failed
-		return &adapter.WriteResult{
-			RowsWritten: 0,
-			RowsFailed:  int64(len(batch.Records)),
-			Errors:      []error{err},
-		}, err 
+		args := make([]interface{}, 0, len(chunk)*len(cols))
+
+		for k, record := range chunk {
+			if k > 0 {
+				queryBuilder.WriteString(", ")
+			}
+			queryBuilder.WriteString(rowPlaceholder)
+
+			for _, col := range cols {
+				val := adapter.SanitizeValue(record.Data[col])
+				args = append(args, val)
+			}
+		}
+
+		_, err = tx.ExecContext(ctx, queryBuilder.String(), args...)
+		if err != nil {
+			return &adapter.WriteResult{
+				RowsWritten: rowsWritten,
+				RowsFailed:  int64(len(batch.Records)) - rowsWritten,
+				Errors:      []error{err},
+			}, err
+		}
+		rowsWritten += int64(len(chunk))
 	}
 
 	if err := tx.Commit(); err != nil {
 		return &adapter.WriteResult{
-			RowsWritten: 0,
-			RowsFailed:  int64(len(batch.Records)),
+			RowsWritten: rowsWritten,
+			RowsFailed:  0,
 			Errors:      []error{err},
 		}, fmt.Errorf("commit failed: %w", err)
 	}
 
 	return &adapter.WriteResult{
-		RowsWritten: int64(len(batch.Records)),
+		RowsWritten: rowsWritten,
 		RowsFailed:  0,
 	}, nil
 }
@@ -184,7 +218,7 @@ func (m *MySQLDestination) Capabilities() adapter.DestinationCapabilities {
 		RequiresSchema:         true,
 		SupportsTransactions:   true,
 		SupportsBulkInsert:     true,
-		SupportsUpsert:         false, 
+		SupportsUpsert:         false,
 		SupportsSchemaCreation: false,
 		SupportsIdempotent:     false,
 	}

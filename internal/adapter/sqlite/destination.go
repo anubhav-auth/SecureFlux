@@ -4,15 +4,19 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/anubhav-auth/synq/internal/adapter"
 	"github.com/anubhav-auth/synq/internal/types"
+	_ "modernc.org/sqlite" // FIXED: Matches your go.mod
 )
 
 type SQLiteDestination struct {
 	db *sql.DB
 }
+
+var _ adapter.DestinationAdapter = (*SQLiteDestination)(nil)
 
 func NewSQLiteDestinationFactory(cfg adapter.AdapterConfig) (adapter.DestinationAdapter, error) {
 	dest := &SQLiteDestination{}
@@ -24,10 +28,26 @@ func NewSQLiteDestinationFactory(cfg adapter.AdapterConfig) (adapter.Destination
 
 func (d *SQLiteDestination) Connect(ctx context.Context, cfg adapter.AdapterConfig) error {
 	dsn := strings.TrimPrefix(cfg.DSN, "sqlite://")
+
+	// FIXED: Use "sqlite" driver name for modernc.org/sqlite
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return fmt.Errorf("sqlite open failed: %w", err)
 	}
+
+	// OPTIMIZATION: Phase 26 Performance Tuning
+	// 1. WAL Mode: Allows concurrent readers and does not block writers as aggressively.
+	if _, err := db.ExecContext(ctx, "PRAGMA journal_mode=WAL;"); err != nil {
+		db.Close()
+		return fmt.Errorf("failed to set WAL mode: %w", err)
+	}
+
+	// 2. Synchronous Normal: Faster writes by relaxing fsync requirements.
+	if _, err := db.ExecContext(ctx, "PRAGMA synchronous=NORMAL;"); err != nil {
+		db.Close()
+		return fmt.Errorf("failed to set synchronous mode: %w", err)
+	}
+
 	d.db = db
 	return nil
 }
@@ -52,9 +72,10 @@ func (d *SQLiteDestination) ValidateResource(ctx context.Context, resource strin
 }
 
 func (d *SQLiteDestination) PrepareResource(ctx context.Context, resource string, schema *types.Schema) error {
-	return nil // Schema creation out of scope for Phase 22 MVP
+	return nil
 }
 
+// WriteBatch performs Chunked Bulk Inserts for maximum throughput
 func (d *SQLiteDestination) WriteBatch(ctx context.Context, batch types.GenericBatch) (*adapter.WriteResult, error) {
 	if len(batch.Records) == 0 {
 		return &adapter.WriteResult{}, nil
@@ -66,40 +87,74 @@ func (d *SQLiteDestination) WriteBatch(ctx context.Context, batch types.GenericB
 	}
 	defer tx.Rollback()
 
+	// 1. Prepare Columns (Deterministic Order)
 	first := batch.Records[0].Data
 	cols := make([]string, 0, len(first))
-	placeholders := make([]string, 0, len(first))
 	for k := range first {
 		cols = append(cols, k)
-		placeholders = append(placeholders, "?")
+	}
+	sort.Strings(cols)
+
+	// 2. Calculate Chunk Size
+	// SQLite has a limit on variables per statement (often 32766 or 999 depending on version/build).
+	// We use a safe conservative limit to split the batch into multiple INSERT statements.
+	const maxParams = 30000
+	numCols := len(cols)
+	if numCols == 0 {
+		return &adapter.WriteResult{}, nil
+	}
+	
+	chunkSize := maxParams / numCols
+	if chunkSize < 1 {
+		chunkSize = 1
 	}
 
-	query := fmt.Sprintf("INSERT INTO '%s' (%s) VALUES (%s)", 
-		batch.Resource, 
-		strings.Join(cols, ","), 
-		strings.Join(placeholders, ","))
+	rowsWritten := int64(0)
 
-	stmt, err := tx.PrepareContext(ctx, query)
-	if err != nil {
-		return nil, err
-	}
-	defer stmt.Close()
+	// 3. Process in Chunks
+	for i := 0; i < len(batch.Records); i += chunkSize {
+		end := i + chunkSize
+		if end > len(batch.Records) {
+			end = len(batch.Records)
+		}
+		chunk := batch.Records[i:end]
 
-	for _, rec := range batch.Records {
-		vals := make([]interface{}, len(cols))
-		for i, col := range cols {
-			vals[i] = rec.Data[col]
+		// Build Placeholders: (?,?,?), (?,?,?)
+		rowPlaceholder := "(" + strings.Repeat("?,", numCols-1) + "?)"
+		valPlaceholders := make([]string, len(chunk))
+		for j := range valPlaceholders {
+			valPlaceholders[j] = rowPlaceholder
 		}
-		if _, err := stmt.ExecContext(ctx, vals...); err != nil {
-			return &adapter.WriteResult{RowsFailed: int64(len(batch.Records)), Errors: []error{err}}, err
+
+		// Flatten Args
+		args := make([]interface{}, 0, len(chunk)*numCols)
+		for _, rec := range chunk {
+			for _, col := range cols {
+				args = append(args, adapter.SanitizeValue(rec.Data[col]))
+			}
 		}
+
+		query := fmt.Sprintf("INSERT INTO \"%s\" (%s) VALUES %s",
+			batch.Resource,
+			strings.Join(cols, ", "),
+			strings.Join(valPlaceholders, ", "),
+		)
+
+		if _, err := tx.ExecContext(ctx, query, args...); err != nil {
+			return &adapter.WriteResult{
+				RowsWritten: rowsWritten,
+				RowsFailed:  int64(len(batch.Records)) - rowsWritten,
+				Errors:      []error{err},
+			}, err
+		}
+		rowsWritten += int64(len(chunk))
 	}
 
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
 
-	return &adapter.WriteResult{RowsWritten: int64(len(batch.Records))}, nil
+	return &adapter.WriteResult{RowsWritten: rowsWritten}, nil
 }
 
 func (d *SQLiteDestination) Commit(ctx context.Context) error { return nil }

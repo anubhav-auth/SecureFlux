@@ -7,8 +7,8 @@ import (
 )
 
 type Finding struct {
-	Table        string      `json:"table"`
-	Column       string      `json:"column"`
+	Resource     string      `json:"resource"`      // Renamed from 'Table' for v2 compatibility
+	Column       string      `json:"column"`        // Can be a column or a JSON field key
 	Pattern      PatternType `json:"pattern"`
 	Occurrences  int64       `json:"occurrences"`
 	SampleFormat string      `json:"sample_format"` // e.g., "***@***.com"
@@ -23,7 +23,7 @@ type RiskSummary struct {
 type Report struct {
 	ScannedAt       time.Time     `json:"scanned_at"`
 	Source          string        `json:"source"`
-	TablesScanned   int           `json:"tables_scanned"`
+	TablesScanned   int           `json:"resources_scanned"` // Renamed json key
 	RowsScanned     int64         `json:"rows_scanned"`
 	Findings        []*Finding    `json:"findings"`
 	RiskSummary     RiskSummary   `json:"risk_summary"`
@@ -39,18 +39,19 @@ func NewReport(sourceDSN string) *Report {
 	}
 }
 
-// AddFinding increments the count for a specific table/col/pattern
-func (r *Report) AddFinding(table, col string, pattern PatternType) {
-	key := table + "|" + col + "|" + string(pattern)
+// AddFinding increments the count for a specific resource/col/pattern
+func (r *Report) AddFinding(resource, col string, pattern PatternType) {
+	// Create a unique key for aggregation
+	key := resource + "|" + col + "|" + string(pattern)
 	
 	if f, exists := r.findingsTracker[key]; exists {
 		f.Occurrences++
 	} else {
 		f := &Finding{
-			Table:       table,
-			Column:      col,
-			Pattern:     pattern,
-			Occurrences: 1,
+			Resource:     resource,
+			Column:       col,
+			Pattern:      pattern,
+			Occurrences:  1,
 			SampleFormat: getSampleFormat(pattern),
 		}
 		r.findingsTracker[key] = f
@@ -60,6 +61,7 @@ func (r *Report) AddFinding(table, col string, pattern PatternType) {
 
 func (r *Report) Finalize() {
 	// Calculate Risk Summary
+	r.RiskSummary = RiskSummary{} // Reset
 	for _, f := range r.Findings {
 		switch f.Pattern {
 		case PatternSSN, PatternCreditCard:

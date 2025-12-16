@@ -1,0 +1,67 @@
+package {{.PackageName}}
+
+import (
+	"context"
+	
+	"github.com/anubhav-auth/synq/internal/adapter"
+	"github.com/anubhav-auth/synq/internal/types"
+)
+
+type {{.Name}}Source struct {
+	// Add client/connection fields here (e.g. *redis.Client)
+}
+
+// New{{.Name}}Source creates a new source instance.
+// Requirement: Phase 25 - Scaffolding
+func New{{.Name}}Source(cfg adapter.AdapterConfig) (adapter.SourceAdapter, error) {
+	s := &{{.Name}}Source{}
+	if err := s.Connect(context.Background(), cfg); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+func (s *{{.Name}}Source) Connect(ctx context.Context, cfg adapter.AdapterConfig) error {
+	// TODO: Implement connection logic
+	return nil
+}
+
+func (s *{{.Name}}Source) Close() error {
+	// TODO: Implement cleanup
+	return nil
+}
+
+func (s *{{.Name}}Source) DiscoverResources(ctx context.Context) ([]types.Resource, error) {
+	// TODO: Return list of tables/collections available in the source
+	return []types.Resource{}, nil
+}
+
+func (s *{{.Name}}Source) GetResourceSchema(ctx context.Context, resource string) (*types.Schema, error) {
+	// TODO: Return schema definition if available, or nil for schema-less
+	return nil, nil
+}
+
+func (s *{{.Name}}Source) GetDependencies(ctx context.Context) ([]types.Dependency, error) {
+	// TODO: Return Foreign Keys or dependencies if applicable
+	return nil, nil
+}
+
+func (s *{{.Name}}Source) StreamBatches(ctx context.Context, resource string, batchSize int) (<-chan types.GenericBatch, error) {
+	out := make(chan types.GenericBatch)
+	go func() {
+		defer close(out)
+		// TODO: Implement data streaming logic here
+		// 1. Iterate over source data
+		// 2. Create GenericRecord
+		// 3. Send GenericBatch to 'out' channel
+	}()
+	return out, nil
+}
+
+func (s *{{.Name}}Source) Capabilities() adapter.SourceCapabilities {
+	return adapter.SourceCapabilities{
+		HasSchema:       false, // Set to true if schema is enforced
+		HasDependencies: false, // Set to true if FKs exist
+		SupportsCursors: false, // Set to true if you support resumable cursors
+	}
+}

@@ -1,30 +1,30 @@
-// internal/adapter/postgres/destination.go
 package postgres
 
 import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/anubhav-auth/synq/internal/adapter"
 	"github.com/anubhav-auth/synq/internal/types"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 type PostgresDestination struct {
-	conn          *pgx.Conn
+	pool          *pgxpool.Pool
 	allowInsecure bool
+	mu            sync.RWMutex
+	columnTypes   map[string]map[string]string
 }
 
-// Ensure interface compliance
 var _ adapter.DestinationAdapter = (*PostgresDestination)(nil)
 
-func init() {
-	adapter.RegisterDestination("postgres", "PostgreSQL", NewPostgresDestinationFactory)
-}
-
 func NewPostgresDestinationFactory(cfg adapter.AdapterConfig) (adapter.DestinationAdapter, error) {
-	dest := &PostgresDestination{}
+	dest := &PostgresDestination{
+		columnTypes: make(map[string]map[string]string),
+	}
 	if val, ok := cfg.Options["allow_insecure"]; ok && val == "true" {
 		dest.allowInsecure = true
 	}
@@ -36,157 +36,199 @@ func NewPostgresDestinationFactory(cfg adapter.AdapterConfig) (adapter.Destinati
 
 func (p *PostgresDestination) Connect(ctx context.Context, cfg adapter.AdapterConfig) error {
 	dsn := cfg.DSN
-	pgCfg, err := pgx.ParseConfig(dsn)
+	pgCfg, err := pgxpool.ParseConfig(dsn)
 	if err != nil {
 		return fmt.Errorf("failed to parse DSN: %w", err)
 	}
 
 	if !p.allowInsecure && strings.Contains(dsn, "sslmode=disable") {
-		return fmt.Errorf("insecure connection (sslmode=disable) rejected; use --allow-insecure to override")
+		return fmt.Errorf("insecure connection rejected")
 	}
 
-	conn, err := pgx.ConnectConfig(ctx, pgCfg)
+	pool, err := pgxpool.NewWithConfig(ctx, pgCfg)
 	if err != nil {
 		return fmt.Errorf("postgres connect failed: %w", err)
 	}
-
-	if err := conn.Ping(ctx); err != nil {
-		conn.Close(ctx)
-		return fmt.Errorf("postgres ping failed: %w", err)
-	}
-
-	p.conn = conn
+	p.pool = pool
 	return nil
 }
 
 func (p *PostgresDestination) Close() error {
-	if p.conn != nil {
-		return p.conn.Close(context.Background())
+	if p.pool != nil {
+		p.pool.Close()
 	}
 	return nil
 }
 
 func (p *PostgresDestination) ValidateResource(ctx context.Context, resource string, schema *types.Schema) error {
-	// Check if table exists in public schema
-	query := `
-		SELECT COUNT(*) 
-		FROM information_schema.tables 
-		WHERE table_schema = 'public' 
-		AND table_name = $1;`
-
 	var count int
-	err := p.conn.QueryRow(ctx, query, resource).Scan(&count)
+	err := p.pool.QueryRow(ctx, "SELECT COUNT(*) FROM information_schema.tables WHERE table_name = $1", resource).Scan(&count)
 	if err != nil {
-		return fmt.Errorf("failed to validate resource %s: %w", resource, err)
+		return err
 	}
 	if count == 0 {
-		return fmt.Errorf("destination table '%s' does not exist", resource)
+		return fmt.Errorf("table %s does not exist", resource)
 	}
 	return nil
 }
 
 func (p *PostgresDestination) PrepareResource(ctx context.Context, resource string, schema *types.Schema) error {
-	// v2.0 MVP: Schema creation is out of scope; assume pre-created schema.
 	return nil
 }
 
+func (p *PostgresDestination) cacheSchema(ctx context.Context, table string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if _, ok := p.columnTypes[table]; ok {
+		return nil
+	}
+
+	rows, err := p.pool.Query(ctx, "SELECT column_name, data_type FROM information_schema.columns WHERE table_name = $1", table)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	cols := make(map[string]string)
+	for rows.Next() {
+		var name, dtype string
+		if err := rows.Scan(&name, &dtype); err == nil {
+			cols[name] = dtype
+		}
+	}
+	p.columnTypes[table] = cols
+	return nil
+}
+
+// WriteBatch uses the PostgreSQL COPY protocol with Zero-Allocation Streaming
 func (p *PostgresDestination) WriteBatch(ctx context.Context, batch types.GenericBatch) (*adapter.WriteResult, error) {
 	if len(batch.Records) == 0 {
 		return &adapter.WriteResult{}, nil
 	}
 
-	// 1. Begin Transaction (FR-T04)
-	tx, err := p.conn.Begin(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("failed to begin transaction: %w", err)
+	if err := p.cacheSchema(ctx, batch.Resource); err != nil {
+		return nil, fmt.Errorf("failed to cache schema: %w", err)
 	}
-	// Defer rollback; separate Commit call will handle success
+
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
 	defer tx.Rollback(ctx)
 
-	// 2. Extract Columns (Assume uniform batch structure)
-	firstData := batch.Records[0].Data
-	cols := make([]string, 0, len(firstData))
-	for k := range firstData {
+	// 1. Prepare Columns
+	first := batch.Records[0].Data
+	cols := make([]string, 0, len(first))
+	for k := range first {
 		cols = append(cols, k)
 	}
 
-	if len(cols) == 0 {
-		return &adapter.WriteResult{}, nil
+	p.mu.RLock()
+	colTypes := p.columnTypes[batch.Resource]
+	p.mu.RUnlock()
+
+	// 2. Create Zero-Alloc Source Iterator
+	// OPTIMIZATION: Instead of allocating [][]interface{} for CopyFromRows,
+	// we use a custom iterator that streams rows on demand.
+	source := &batchSource{
+		records:  batch.Records,
+		cols:     cols,
+		colTypes: colTypes,
+		idx:      -1,
+		values:   make([]interface{}, len(cols)), // Pre-allocated reusable buffer
 	}
 
-	// 3. Build Bulk INSERT Query
-	// Syntax: INSERT INTO "table" ("col1", "col2") VALUES ($1, $2), ($3, $4)...
-	var queryBuilder strings.Builder
-	queryBuilder.WriteString(fmt.Sprintf("INSERT INTO \"%s\" (", batch.Resource))
+	// 3. Execute Copy
+	count, err := tx.CopyFrom(
+		ctx,
+		pgx.Identifier{batch.Resource},
+		cols,
+		source, // Streaming interface
+	)
 
-	for i, col := range cols {
-		if i > 0 {
-			queryBuilder.WriteString(", ")
-		}
-		queryBuilder.WriteString(fmt.Sprintf("\"%s\"", col))
-	}
-	queryBuilder.WriteString(") VALUES ")
-
-	// 4. Flatten Arguments
-	args := make([]interface{}, 0, len(batch.Records)*len(cols))
-	paramCount := 1
-
-	for rIdx, record := range batch.Records {
-		if rIdx > 0 {
-			queryBuilder.WriteString(", ")
-		}
-		queryBuilder.WriteString("(")
-		for cIdx, col := range cols {
-			if cIdx > 0 {
-				queryBuilder.WriteString(", ")
-			}
-			queryBuilder.WriteString(fmt.Sprintf("$%d", paramCount))
-			
-			val := record.Data[col]
-			args = append(args, val)
-			paramCount++
-		}
-		queryBuilder.WriteString(")")
-	}
-
-	// 5. Execute
-	tag, err := tx.Exec(ctx, queryBuilder.String(), args...)
 	if err != nil {
-		// Return 0 written, all failed, and the specific error
 		return &adapter.WriteResult{
-			RowsWritten: 0,
-			RowsFailed:  int64(len(batch.Records)),
-			Errors:      []error{err},
+			RowsFailed: int64(len(batch.Records)),
+			Errors:     []error{err},
 		}, err
 	}
 
-	// 6. Commit Transaction (FR-T04)
 	if err := tx.Commit(ctx); err != nil {
-		return &adapter.WriteResult{
-			RowsWritten: 0,
-			RowsFailed:  int64(len(batch.Records)),
-			Errors:      []error{err},
-		}, fmt.Errorf("commit failed: %w", err)
+		return nil, err
 	}
 
-	return &adapter.WriteResult{
-		RowsWritten: tag.RowsAffected(),
-		RowsFailed:  0,
-	}, nil
+	return &adapter.WriteResult{RowsWritten: count}, nil
 }
 
-func (p *PostgresDestination) Commit(ctx context.Context) error {
-	// Transaction handled per batch in WriteBatch for this version
-	return nil
+// batchSource implements pgx.CopyFromSource for zero-allocation streaming
+type batchSource struct {
+	records  []types.GenericRecord
+	cols     []string
+	colTypes map[string]string
+	idx      int
+	values   []interface{}
+	err      error
 }
+
+func (s *batchSource) Next() bool {
+	s.idx++
+	return s.idx < len(s.records)
+}
+
+func (s *batchSource) Values() ([]interface{}, error) {
+	rec := s.records[s.idx]
+
+	// Reuse s.values slice to avoid allocation per row
+	for i, colName := range s.cols {
+		val := adapter.SanitizeValue(rec.Data[colName])
+
+		// Smart Casting Logic
+		if targetType, ok := s.colTypes[colName]; ok {
+			// Boolean Casting
+			if targetType == "boolean" {
+				if iVal, ok := val.(int); ok {
+					val = (iVal != 0)
+				} else if i64Val, ok := val.(int64); ok {
+					val = (i64Val != 0)
+				} else if bVal, ok := val.([]byte); ok {
+					s := string(bVal)
+					val = (s == "1" || s == "true")
+				} else if sVal, ok := val.(string); ok {
+					val = (sVal == "1" || sVal == "true")
+				}
+			}
+
+			// Text Casting
+			isText := (targetType == "character varying" || targetType == "text" || targetType == "json" || targetType == "jsonb")
+			if isText {
+				if bVal, ok := val.([]byte); ok {
+					val = string(bVal)
+				}
+			}
+
+			// Binary Casting
+			if targetType == "bytea" {
+				if sVal, ok := val.(string); ok {
+					val = []byte(sVal)
+				}
+			}
+		}
+		s.values[i] = val
+	}
+	return s.values, nil
+}
+
+func (s *batchSource) Err() error {
+	return s.err
+}
+
+func (p *PostgresDestination) Commit(ctx context.Context) error { return nil }
 
 func (p *PostgresDestination) Capabilities() adapter.DestinationCapabilities {
 	return adapter.DestinationCapabilities{
-		RequiresSchema:         true,
-		SupportsTransactions:   true,
-		SupportsBulkInsert:     true,
-		SupportsUpsert:         false, // v2.0 MVP: Upsert skipped for simplicity
-		SupportsSchemaCreation: false,
-		SupportsIdempotent:     false,
+		RequiresSchema:       true,
+		SupportsTransactions: true,
+		SupportsBulkInsert:   true,
 	}
 }

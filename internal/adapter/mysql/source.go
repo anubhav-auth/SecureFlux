@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strconv" // OPTIMIZATION: Added for fast string conversion
 	"strings"
 	"time"
 
@@ -17,20 +18,30 @@ import (
 
 type MySQLSource struct {
 	db            *sql.DB
-	batchPool     *types.BatchPool
+	// OPTIMIZATION: Removed local batchPool to use global types.GetBatch()
 	allowInsecure bool
 }
 
 // Ensure interface compliance
 var _ adapter.SourceAdapter = (*MySQLSource)(nil)
 
+// Capabilities definition for registration
+var mysqlCaps = adapter.SourceCapabilities{
+	HasSchema:            true,
+	HasDependencies:      true,
+	SupportsCursors:      false,
+	SupportsParallelRead: false,
+	SupportsFilters:      true,
+	StreamsOrdered:       true,
+}
+
 func init() {
-	adapter.RegisterSource("mysql", "MySQL", NewMySQLSourceFactory)
+	adapter.RegisterSource("mysql", "MySQL", mysqlCaps, NewMySQLSourceFactory)
 }
 
 func NewMySQLSourceFactory(cfg adapter.AdapterConfig) (adapter.SourceAdapter, error) {
 	src := &MySQLSource{
-		batchPool: types.NewBatchPool(),
+		// OPTIMIZATION: No local pool initialization needed
 	}
 	if val, ok := cfg.Options["allow_insecure"]; ok && val == "true" {
 		src.allowInsecure = true
@@ -42,20 +53,12 @@ func NewMySQLSourceFactory(cfg adapter.AdapterConfig) (adapter.SourceAdapter, er
 }
 
 func (m *MySQLSource) Capabilities() adapter.SourceCapabilities {
-	return adapter.SourceCapabilities{
-		HasSchema:            true,
-		HasDependencies:      true,
-		SupportsCursors:      false, // MySQL uses client-side iteration, not explicit cursors like PG
-		SupportsParallelRead: false,
-		SupportsFilters:      true,
-		StreamsOrdered:       true,
-	}
+	return mysqlCaps
 }
 
 func (m *MySQLSource) Connect(ctx context.Context, cfg adapter.AdapterConfig) error {
 	dsn := cfg.DSN
 
-	// Security Check
 	if !m.allowInsecure {
 		hasTLS := strings.Contains(dsn, "tls=")
 		tlsDisabled := strings.Contains(dsn, "tls=false")
@@ -64,12 +67,10 @@ func (m *MySQLSource) Connect(ctx context.Context, cfg adapter.AdapterConfig) er
 		}
 	}
 
-	// Normalize DSN (strip scheme)
 	if strings.HasPrefix(dsn, "mysql://") {
 		dsn = strings.TrimPrefix(dsn, "mysql://")
 	}
 
-	// Ensure parseTime is enabled for correct time.Time scanning
 	if !strings.Contains(dsn, "parseTime=true") {
 		if strings.Contains(dsn, "?") {
 			dsn += "&parseTime=true"
@@ -101,10 +102,10 @@ func (m *MySQLSource) Close() error {
 
 func (m *MySQLSource) DiscoverResources(ctx context.Context) ([]types.Resource, error) {
 	query := `
-		SELECT table_name 
-		FROM information_schema.tables 
-		WHERE table_schema = DATABASE() 
-		AND table_type = 'BASE TABLE';`
+        SELECT table_name 
+        FROM information_schema.tables 
+        WHERE table_schema = DATABASE() 
+        AND table_type = 'BASE TABLE';`
 
 	rows, err := m.db.QueryContext(ctx, query)
 	if err != nil {
@@ -128,11 +129,11 @@ func (m *MySQLSource) DiscoverResources(ctx context.Context) ([]types.Resource, 
 
 func (m *MySQLSource) GetResourceSchema(ctx context.Context, resource string) (*types.Schema, error) {
 	query := `
-		SELECT column_name, data_type, is_nullable, column_key 
-		FROM information_schema.columns 
-		WHERE table_schema = DATABASE() 
-		AND table_name = ? 
-		ORDER BY ordinal_position;`
+        SELECT column_name, data_type, is_nullable, column_key 
+        FROM information_schema.columns 
+        WHERE table_schema = DATABASE() 
+        AND table_name = ? 
+        ORDER BY ordinal_position;`
 
 	rows, err := m.db.QueryContext(ctx, query, resource)
 	if err != nil {
@@ -162,14 +163,14 @@ func (m *MySQLSource) GetResourceSchema(ctx context.Context, resource string) (*
 
 func (m *MySQLSource) GetDependencies(ctx context.Context) ([]types.Dependency, error) {
 	query := `
-		SELECT 
-			table_name as from_table, 
-			referenced_table_name as to_table 
-		FROM 
-			information_schema.key_column_usage 
-		WHERE 
-			table_schema = DATABASE() 
-			AND referenced_table_name IS NOT NULL;`
+        SELECT 
+            table_name as from_table, 
+            referenced_table_name as to_table 
+        FROM 
+            information_schema.key_column_usage 
+        WHERE 
+            table_schema = DATABASE() 
+            AND referenced_table_name IS NOT NULL;`
 
 	rows, err := m.db.QueryContext(ctx, query)
 	if err != nil {
@@ -198,9 +199,6 @@ func (m *MySQLSource) StreamBatches(ctx context.Context, resource string, batchS
 	go func() {
 		defer close(out)
 
-		// MySQL streaming relies on standard Rows iteration.
-		// For huge datasets, proper connection configuration (net_write_timeout, etc.) is vital,
-		// but Go's standard driver handles basic streaming well via Next().
 		query := fmt.Sprintf("SELECT * FROM `%s`", resource)
 		rows, err := m.db.QueryContext(ctx, query)
 		if err != nil {
@@ -215,17 +213,17 @@ func (m *MySQLSource) StreamBatches(ctx context.Context, resource string, batchS
 			return
 		}
 
-		// Prepare scanning buffers
-		// We use []interface{} pointers to scan generic data
 		readValues := make([]interface{}, len(cols))
 		readPtrs := make([]interface{}, len(cols))
 		for i := range readValues {
 			readPtrs[i] = &readValues[i]
 		}
 
-		batch := m.batchPool.Get()
+		// OPTIMIZATION: Use Global Batch Pool
+		batch := types.GetBatch()
 		batch.Resource = resource
-		batch.BatchID = fmt.Sprintf("%d", time.Now().UnixNano())
+		// OPTIMIZATION: Use strconv for zero-allocation string
+		batch.BatchID = strconv.FormatInt(time.Now().UnixNano(), 10)
 
 		for rows.Next() {
 			if err := rows.Scan(readPtrs...); err != nil {
@@ -233,25 +231,21 @@ func (m *MySQLSource) StreamBatches(ctx context.Context, resource string, batchS
 				return
 			}
 
-			// Map to GenericRecord Data
-			data := make(map[string]interface{}, len(cols))
+			// OPTIMIZATION: Use MapPool (Phase 26)
+			data := types.GetMap()
+
 			for i, col := range cols {
 				val := readValues[i]
 
-				// MySQL driver specific handling
-				// []byte is returned for text/char types unless parseTime=true is used for dates
 				if b, ok := val.([]byte); ok {
-					// Convert []byte to string for generic JSON compatibility
 					val = string(b)
-					
-					// Attempt basic UUID detection if it looks like one (36 chars)
 					if len(val.(string)) == 36 {
 						if _, err := uuid.Parse(val.(string)); err == nil {
-							// It's valid UUID string, keep it as is
+							// Valid UUID
 						}
 					}
 				}
-				
+
 				data[col] = val
 			}
 
@@ -263,21 +257,19 @@ func (m *MySQLSource) StreamBatches(ctx context.Context, resource string, batchS
 				},
 			})
 
-			// Flush if batch full
 			if len(batch.Records) >= batchSize {
 				select {
 				case out <- *batch:
 				case <-ctx.Done():
 					return
 				}
-				// Get new batch
-				batch = m.batchPool.Get()
+				// OPTIMIZATION: Get new batch from global pool
+				batch = types.GetBatch()
 				batch.Resource = resource
-				batch.BatchID = fmt.Sprintf("%d", time.Now().UnixNano())
+				batch.BatchID = strconv.FormatInt(time.Now().UnixNano(), 10)
 			}
 		}
 
-		// Flush remaining
 		if len(batch.Records) > 0 {
 			select {
 			case out <- *batch:
@@ -285,8 +277,8 @@ func (m *MySQLSource) StreamBatches(ctx context.Context, resource string, batchS
 				return
 			}
 		} else {
-			// Return unused batch to pool
-			m.batchPool.Put(batch)
+			// OPTIMIZATION: Return empty batch to global pool
+			types.PutBatch(batch)
 		}
 	}()
 
