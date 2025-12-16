@@ -55,28 +55,35 @@ func (p *PostgresSource) Capabilities() adapter.SourceCapabilities {
 }
 
 func (p *PostgresSource) Connect(ctx context.Context, cfg adapter.AdapterConfig) error {
-	dsn := cfg.DSN
-	pgCfg, err := pgx.ParseConfig(dsn)
-	if err != nil {
-		return fmt.Errorf("failed to parse DSN: %w", err)
-	}
+    // FIX: Read the option here so it works even when bypassing the factory
+    if val, ok := cfg.Options["allow_insecure"]; ok && val == "true" {
+        p.allowInsecure = true
+    }
 
-	if !p.allowInsecure && strings.Contains(dsn, "sslmode=disable") {
-		return fmt.Errorf("insecure connection (sslmode=disable) rejected; use --allow-insecure to override")
-	}
+    dsn := cfg.DSN
+    pgCfg, err := pgx.ParseConfig(dsn)
+    if err != nil {
+        return fmt.Errorf("failed to parse DSN: %w", err)
+    }
 
-	conn, err := pgx.ConnectConfig(ctx, pgCfg)
-	if err != nil {
-		return fmt.Errorf("postgres connect failed: %w", err)
-	}
+    // Now this check will pass because p.allowInsecure was set above
+    if !p.allowInsecure && strings.Contains(dsn, "sslmode=disable") {
+        return fmt.Errorf("insecure connection (sslmode=disable) rejected; use --allow-insecure to override")
+    }
 
-	if err := conn.Ping(ctx); err != nil {
-		conn.Close(ctx)
-		return fmt.Errorf("postgres ping failed: %w", err)
-	}
+    conn, err := pgx.ConnectConfig(ctx, pgCfg)
+    if err != nil {
+        return fmt.Errorf("postgres connect failed: %w", err)
+    }
 
-	p.conn = conn
-	return nil
+    // ... rest of the function (Ping, assignment, etc) matches your existing code
+    if err := conn.Ping(ctx); err != nil {
+        conn.Close(ctx)
+        return fmt.Errorf("postgres ping failed: %w", err)
+    }
+
+    p.conn = conn
+    return nil
 }
 
 func (p *PostgresSource) Close() error {
