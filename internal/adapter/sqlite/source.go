@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"strconv"
+	"strings" // FIXED: Added missing import
 	"time"
 
 	"github.com/anubhav-auth/synq/internal/adapter"
@@ -43,7 +44,9 @@ func NewSQLiteSourceFactory(cfg adapter.AdapterConfig) (adapter.SourceAdapter, e
 func (s *SQLiteSource) Capabilities() adapter.SourceCapabilities { return sqliteCaps }
 
 func (s *SQLiteSource) Connect(ctx context.Context, cfg adapter.AdapterConfig) error {
-	dsn := cfg.DSN
+	// FIX: Strip the protocol prefix so the driver gets a valid file path
+	dsn := strings.TrimPrefix(cfg.DSN, "sqlite://")
+
 	// FIXED: Use "sqlite" driver name for modernc.org/sqlite
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
