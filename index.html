@@ -5,6 +5,13 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Synq | High-Performance Streaming ETL</title>
     
+    <!-- SEO & Open Graph -->
+    <meta name="description" content="Open source high-performance streaming ETL. 192k rows/sec with zero middleware. Reclaim your infrastructure.">
+    <meta property="og:title" content="Synq | High-Performance Streaming ETL">
+    <meta property="og:description" content="Move data at 192k rows/sec. No JVM. No Middleware. Just Go.">
+    <meta property="og:type" content="website">
+    <meta name="twitter:card" content="summary_large_image">
+
     <!-- Fonts -->
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -30,6 +37,7 @@
                         synqEmerald: '#00FF94',
                         synqRed: '#FF4444',
                         synqPurple: '#BD00FF',
+                        airbyteBlue: '#6C63FF', // Added custom color for Airbyte card
                     },
                     backgroundImage: {
                         'grid-pattern': "linear-gradient(to right, #222 1px, transparent 1px), linear-gradient(to bottom, #222 1px, transparent 1px)",
@@ -117,6 +125,12 @@
             -webkit-text-fill-color: transparent;
         }
 
+        /* Code Block Syntax Highlighting colors (simulated classes) */
+        .syntax-key { color: #BD00FF; }
+        .syntax-string { color: #00FF94; }
+        .syntax-prop { color: #00F0FF; }
+        .syntax-comment { color: #64748b; font-style: italic; }
+
         /* Custom Scrollbar */
         ::-webkit-scrollbar {
             width: 8px;
@@ -131,17 +145,43 @@
         ::-webkit-scrollbar-thumb:hover {
             background: #00F0FF;
         }
+
+        /* Toast Notification */
+        #toast {
+            visibility: hidden;
+            min-width: 250px;
+            margin-left: -125px;
+            background-color: #00F0FF;
+            color: #000;
+            text-align: center;
+            border-radius: 8px;
+            padding: 16px;
+            position: fixed;
+            z-index: 100;
+            left: 50%;
+            bottom: 30px;
+            font-weight: bold;
+            box-shadow: 0 0 20px rgba(0, 240, 255, 0.4);
+            opacity: 0;
+            transition: opacity 0.3s, bottom 0.3s;
+        }
+
+        #toast.show {
+            visibility: visible;
+            opacity: 1;
+            bottom: 50px;
+        }
     </style>
 </head>
 <body class="antialiased selection:bg-synqCyan selection:text-black">
 
     <div class="noise-overlay"></div>
+    <div id="toast">Copied to clipboard!</div>
 
     <!-- Navigation -->
     <nav class="fixed top-0 w-full z-40 border-b border-white/5 bg-[#050505]/80 backdrop-blur-xl">
         <div class="max-w-7xl mx-auto px-6 h-20 flex items-center justify-between">
             <div class="flex items-center gap-3 group cursor-pointer">
-                <!-- Logo removed as requested, just text -->
                 <span class="font-bold text-2xl tracking-wide text-white font-mono hover:text-synqCyan transition-colors">SYN<span class="text-synqCyan">Q</span></span>
             </div>
             
@@ -153,15 +193,24 @@
             <!-- Desktop Menu -->
             <div class="hidden md:flex items-center gap-8 text-sm font-medium text-slate-400">
                 <a href="#comparison" class="hover:text-white transition-colors relative group">
-                    Vs Competitors
+                    Benchmarks
                     <span class="absolute -bottom-1 left-0 w-0 h-0.5 bg-synqCyan transition-all group-hover:w-full"></span>
                 </a>
                 <a href="#architecture" class="hover:text-white transition-colors relative group">
                     Architecture
                     <span class="absolute -bottom-1 left-0 w-0 h-0.5 bg-synqCyan transition-all group-hover:w-full"></span>
                 </a>
-                <a href="#calculator" class="hover:text-white transition-colors relative group">
-                    Pricing
+                <a href="#config" class="hover:text-white transition-colors relative group">
+                    DevEx
+                    <span class="absolute -bottom-1 left-0 w-0 h-0.5 bg-synqCyan transition-all group-hover:w-full"></span>
+                </a>
+                <a href="#security" class="hover:text-white transition-colors relative group flex items-center gap-2">
+                    Security
+                    <span class="px-1.5 py-0.5 rounded text-[9px] font-bold bg-synqPurple/20 text-synqPurple border border-synqPurple/30">V2</span>
+                    <span class="absolute -bottom-1 left-0 w-0 h-0.5 bg-synqCyan transition-all group-hover:w-full"></span>
+                </a>
+                <a href="#savings" class="hover:text-white transition-colors relative group">
+                    Savings
                     <span class="absolute -bottom-1 left-0 w-0 h-0.5 bg-synqCyan transition-all group-hover:w-full"></span>
                 </a>
                 <a href="https://github.com/anubhav-auth/synq" target="_blank" class="flex items-center gap-2 text-white bg-white/5 px-5 py-2.5 rounded-full hover:bg-white/10 transition-all border border-white/10 hover:border-synqCyan/50 hover:shadow-[0_0_20px_rgba(0,240,255,0.1)]">
@@ -172,9 +221,11 @@
 
         <!-- Mobile Menu (Hidden by default) -->
         <div id="mobile-menu" class="hidden md:hidden bg-[#050505] border-b border-white/10 absolute top-20 left-0 w-full px-6 py-4 flex-col gap-4 z-50 shadow-2xl">
-            <a href="#comparison" class="text-slate-300 hover:text-white block py-3 border-b border-white/5">Vs Competitors</a>
+            <a href="#comparison" class="text-slate-300 hover:text-white block py-3 border-b border-white/5">Benchmarks</a>
             <a href="#architecture" class="text-slate-300 hover:text-white block py-3 border-b border-white/5">Architecture</a>
-            <a href="#calculator" class="text-slate-300 hover:text-white block py-3 border-b border-white/5">Pricing</a>
+            <a href="#config" class="text-slate-300 hover:text-white block py-3 border-b border-white/5">Configuration</a>
+            <a href="#security" class="text-slate-300 hover:text-white block py-3 border-b border-white/5">Security</a>
+            <a href="#savings" class="text-slate-300 hover:text-white block py-3 border-b border-white/5">Savings</a>
             <a href="https://github.com/anubhav-auth/synq" target="_blank" class="text-synqCyan block py-3 font-mono">GitHub Repo -></a>
         </div>
     </nav>
@@ -207,17 +258,18 @@
             
             <p class="text-lg md:text-2xl text-slate-400 max-w-2xl mx-auto mb-8 md:mb-12 font-light leading-relaxed reveal-on-scroll px-2" style="transition-delay: 200ms;">
                 A streaming engine for database migration and synchronization.
-                <span class="block mt-2 text-white font-normal">Zero middleware. <strong>Air-gapped Secure.</strong> Zero volume tax.</span>
+                <span class="block mt-2 text-white font-normal">Zero middleware. <strong>VPC-Native.</strong> Zero volume tax.</span>
             </p>
             
             <div class="flex flex-col sm:flex-row items-center justify-center gap-4 md:gap-6 reveal-on-scroll w-full sm:w-auto px-4 sm:px-0" style="transition-delay: 300ms;">
-                <button class="w-full sm:w-auto group h-12 md:h-14 px-8 rounded-lg flex items-center justify-center bg-white text-black font-bold hover:bg-synqCyan hover:shadow-[0_0_40px_rgba(0,240,255,0.4)] transition-all transform hover:-translate-y-1">
+                <button onclick="copyInstallCmd()" class="w-full sm:w-auto group h-12 md:h-14 px-8 rounded-lg flex items-center justify-center bg-white text-black font-bold hover:bg-synqCyan hover:shadow-[0_0_40px_rgba(0,240,255,0.4)] transition-all transform hover:-translate-y-1 active:scale-95">
                     <i data-lucide="terminal" class="w-5 h-5 mr-3 group-hover:animate-pulse"></i>
-                    brew install synq
+                    <span id="install-text">brew install synq</span>
+                    <i data-lucide="copy" class="w-4 h-4 ml-3 opacity-50 group-hover:opacity-100"></i>
                 </button>
-                <button class="w-full sm:w-auto h-12 md:h-14 px-8 rounded-lg flex items-center justify-center border border-white/20 text-white font-mono hover:border-synqCyan hover:text-synqCyan transition-all glass-card hover:bg-white/5">
-                    Read the Docs
-                </button>
+                <a href="#config" class="w-full sm:w-auto h-12 md:h-14 px-8 rounded-lg flex items-center justify-center border border-white/20 text-white font-mono hover:border-synqCyan hover:text-synqCyan transition-all glass-card hover:bg-white/5">
+                    See Configuration
+                </a>
             </div>
 
             <!-- Stats Bar -->
@@ -241,6 +293,36 @@
             </div>
         </div>
     </header>
+
+    <!-- Tech Stack / Ecosystem Strip -->
+    <div class="border-y border-white/5 bg-white/[0.02] py-10 overflow-hidden">
+        <div class="max-w-7xl mx-auto px-6">
+            <p class="text-center text-slate-500 text-xs font-mono uppercase tracking-[0.2em] mb-6">Production Ready Connectors</p>
+            <div class="flex flex-wrap items-center justify-center gap-8 md:gap-16 opacity-60 hover:opacity-100 transition-opacity duration-300">
+                <!-- Using Lucide + Text for reliable rendering without external SVG assets -->
+                <div class="flex items-center gap-2 group cursor-default">
+                    <i data-lucide="database" class="w-6 h-6 text-slate-400 group-hover:text-[#336791] transition-colors"></i>
+                    <span class="font-bold text-lg text-slate-300 group-hover:text-white transition-colors">PostgreSQL</span>
+                </div>
+                <div class="flex items-center gap-2 group cursor-default">
+                    <i data-lucide="database" class="w-6 h-6 text-slate-400 group-hover:text-[#F29111] transition-colors"></i>
+                    <span class="font-bold text-lg text-slate-300 group-hover:text-white transition-colors">MySQL</span>
+                </div>
+                <div class="flex items-center gap-2 group cursor-default">
+                    <i data-lucide="server" class="w-6 h-6 text-slate-400 group-hover:text-[#00ED64] transition-colors"></i>
+                    <span class="font-bold text-lg text-slate-300 group-hover:text-white transition-colors">MongoDB</span>
+                </div>
+                <div class="flex items-center gap-2 group cursor-default">
+                    <i data-lucide="hard-drive" class="w-6 h-6 text-slate-400 group-hover:text-[#003B57] transition-colors"></i>
+                    <span class="font-bold text-lg text-slate-300 group-hover:text-white transition-colors">SQLite</span>
+                </div>
+                <div class="flex items-center gap-2 group cursor-default">
+                    <i data-lucide="webhook" class="w-6 h-6 text-slate-400 group-hover:text-synqCyan transition-colors"></i>
+                    <span class="font-bold text-lg text-slate-300 group-hover:text-white transition-colors">Webhook</span>
+                </div>
+            </div>
+        </div>
+    </div>
 
     <!-- Deep Dive Comparison Section -->
     <section id="comparison" class="py-16 md:py-32 bg-[#050505] relative">
@@ -299,15 +381,19 @@
                         <ul class="space-y-3 md:space-y-4 border-t border-white/10 pt-4 md:pt-6">
                             <li class="flex items-start gap-3">
                                 <i data-lucide="check" class="w-5 h-5 text-synqCyan mt-0.5 shrink-0"></i>
-                                <span class="text-slate-300 text-sm"><strong>Zero-Copy Memory:</strong> No serialization overhead.</span>
+                                <span class="text-slate-300 text-sm"><strong>Zero-Serialization:</strong> No JSON marshalling tax.</span>
+                            </li>
+                             <li class="flex items-start gap-3">
+                                <i data-lucide="check" class="w-5 h-5 text-synqCyan mt-0.5 shrink-0"></i>
+                                <span class="text-slate-300 text-sm"><strong>DLQ Built-in:</strong> Zero data loss on errors. <span class="ml-1 text-[10px] text-synqCyan bg-synqCyan/10 px-1 rounded border border-synqCyan/20">Reliability</span></span>
+                            </li>
+                             <li class="flex items-start gap-3">
+                                <i data-lucide="check" class="w-5 h-5 text-synqCyan mt-0.5 shrink-0"></i>
+                                <span class="text-slate-300 text-sm"><strong>Simulation:</strong> Dry-run before you commit. <span class="ml-1 text-[10px] text-synqCyan bg-synqCyan/10 px-1 rounded border border-synqCyan/20">Safe</span></span>
                             </li>
                             <li class="flex items-start gap-3">
                                 <i data-lucide="check" class="w-5 h-5 text-synqCyan mt-0.5 shrink-0"></i>
-                                <span class="text-slate-300 text-sm"><strong>Air-gapped:</strong> No internet needed. 100% Private.</span>
-                            </li>
-                            <li class="flex items-start gap-3">
-                                <i data-lucide="check" class="w-5 h-5 text-synqCyan mt-0.5 shrink-0"></i>
-                                <span class="text-slate-300 text-sm"><strong>Type Safe:</strong> Native Go structs.</span>
+                                <span class="text-slate-300 text-sm"><strong>VPC-Native:</strong> No internet needed.</span>
                             </li>
                         </ul>
                     </div>
@@ -437,18 +523,21 @@
                                 <i data-lucide="cpu" class="text-synqCyan w-5 h-5 md:w-6 md:h-6"></i>
                             </div>
                             <div>
-                                <h4 class="text-white font-bold text-base md:text-lg mb-1 md:mb-2 group-hover:text-synqCyan transition-colors">Zero-Copy Memory</h4>
-                                <p class="text-sm text-slate-400 leading-relaxed">Data pointers are passed in memory. We avoid the JSON serialization/deserialization tax that kills Java/Python ETL tools.</p>
+                                <h4 class="text-white font-bold text-base md:text-lg mb-1 md:mb-2 group-hover:text-synqCyan transition-colors">Zero-Serialization Overhead</h4>
+                                <p class="text-sm text-slate-400 leading-relaxed">Data structures are mapped in memory. We avoid the JSON marshal/unmarshal tax that kills Java/Python ETL tools.</p>
                             </div>
                         </div>
 
-                        <div class="flex gap-4 md:gap-5 group">
+                         <div class="flex gap-4 md:gap-5 group">
                             <div class="w-12 h-12 md:w-14 md:h-14 rounded-xl bg-synqCyan/5 flex items-center justify-center shrink-0 border border-synqCyan/20 group-hover:border-synqCyan/50 transition-colors">
-                                <i data-lucide="layers" class="text-synqCyan w-5 h-5 md:w-6 md:h-6"></i>
+                                <i data-lucide="git-merge" class="text-synqCyan w-5 h-5 md:w-6 md:h-6"></i>
                             </div>
                             <div>
-                                <h4 class="text-white font-bold text-base md:text-lg mb-1 md:mb-2 group-hover:text-synqCyan transition-colors">Global Batch Pool</h4>
-                                <p class="text-sm text-slate-400 leading-relaxed">Memory is allocated once and recycled instantly. This eliminates Garbage Collection spikes even at 100M+ rows.</p>
+                                <h4 class="text-white font-bold text-base md:text-lg mb-1 md:mb-2 group-hover:text-synqCyan transition-colors flex items-center gap-2">
+                                    Dependency Aware
+                                    <span class="text-[10px] font-normal bg-white/10 text-white/60 px-1.5 py-0.5 rounded border border-white/10">Auto-Graph</span>
+                                </h4>
+                                <p class="text-sm text-slate-400 leading-relaxed">Synq builds a topological graph of your schema. Foreign keys are resolved automatically by insertion order.</p>
                             </div>
                         </div>
 
@@ -457,8 +546,8 @@
                                 <i data-lucide="shield-check" class="text-synqCyan w-5 h-5 md:w-6 md:h-6"></i>
                             </div>
                             <div>
-                                <h4 class="text-white font-bold text-base md:text-lg mb-1 md:mb-2 group-hover:text-synqCyan transition-colors">Type Safety</h4>
-                                <p class="text-sm text-slate-400 leading-relaxed">Compile-time checks for data integrity across all adapters. If the schema maps, the data flows.</p>
+                                <h4 class="text-white font-bold text-base md:text-lg mb-1 md:mb-2 group-hover:text-synqCyan transition-colors">Global Batch Pool</h4>
+                                <p class="text-sm text-slate-400 leading-relaxed">Memory is allocated once and recycled instantly. This eliminates Garbage Collection spikes even at 100M+ rows.</p>
                             </div>
                         </div>
                     </div>
@@ -468,15 +557,160 @@
         </div>
     </section>
 
-    <!-- Interactive Cost Estimator -->
-    <section id="calculator" class="py-16 md:py-32 bg-[#050505] relative">
+    <!-- Developer Experience / Config Section -->
+    <section id="config" class="py-24 bg-[#050505] relative overflow-hidden">
+        <div class="max-w-7xl mx-auto px-6">
+            <div class="flex flex-col lg:flex-row items-center gap-16">
+                <!-- Left: Content -->
+                <div class="flex-1 reveal-on-scroll">
+                    <h2 class="text-3xl md:text-4xl font-bold text-white mb-6">Declarative configuration. <br><span class="text-synqCyan">Git-ops ready.</span></h2>
+                    <p class="text-slate-400 text-lg mb-8">
+                        Define your pipelines in simple YAML. Version control your ETL. 
+                        Deploy with a single command. No dragging-and-dropping boxes.
+                    </p>
+                    
+                    <div class="space-y-6">
+                        <div class="flex items-start gap-4">
+                            <div class="w-10 h-10 rounded bg-white/5 flex items-center justify-center border border-white/10 shrink-0">
+                                <i data-lucide="file-code" class="text-white w-5 h-5"></i>
+                            </div>
+                            <div>
+                                <h4 class="text-white font-bold mb-1">Type-Safe Config</h4>
+                                <p class="text-sm text-slate-500">Schema validation happens at build time, not runtime.</p>
+                            </div>
+                        </div>
+                        <div class="flex items-start gap-4">
+                            <div class="w-10 h-10 rounded bg-white/5 flex items-center justify-center border border-white/10 shrink-0">
+                                <i data-lucide="refresh-cw" class="text-white w-5 h-5"></i>
+                            </div>
+                            <div>
+                                <h4 class="text-white font-bold mb-1">Instant Reload</h4>
+                                <p class="text-sm text-slate-500">Updates propagate in milliseconds without restarting the daemon.</p>
+                            </div>
+                        </div>
+                        <div class="flex items-start gap-4">
+                            <div class="w-10 h-10 rounded bg-white/5 flex items-center justify-center border border-white/10 shrink-0">
+                                <i data-lucide="play-circle" class="text-white w-5 h-5"></i>
+                            </div>
+                            <div>
+                                <h4 class="text-white font-bold mb-1">Dry Run Mode</h4>
+                                <p class="text-sm text-slate-500"><code>synq run --dry-run</code> lets you simulate migrations safely.</p>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Right: Code Block -->
+                <div class="flex-1 w-full max-w-xl reveal-on-scroll" style="transition-delay: 200ms;">
+                    <div class="glass-card rounded-xl overflow-hidden border border-white/10 shadow-2xl">
+                        <div class="flex items-center justify-between px-4 py-3 bg-[#111] border-b border-white/5">
+                            <div class="flex gap-2">
+                                <div class="w-3 h-3 rounded-full bg-red-500/20 border border-red-500/50"></div>
+                                <div class="w-3 h-3 rounded-full bg-yellow-500/20 border border-yellow-500/50"></div>
+                                <div class="w-3 h-3 rounded-full bg-green-500/20 border border-green-500/50"></div>
+                            </div>
+                            <span class="text-xs text-slate-500 font-mono">pipeline.yaml</span>
+                        </div>
+                        <div class="p-6 overflow-x-auto bg-[#080808]">
+<pre class="font-mono text-sm leading-relaxed text-slate-300">
+<span class="syntax-key">version:</span> <span class="syntax-string">"v1"</span>
+<span class="syntax-key">pipeline:</span>
+  <span class="syntax-key">source:</span>
+    <span class="syntax-prop">type:</span> postgres
+    <span class="syntax-prop">connection:</span> ${PG_URI}
+    <span class="syntax-prop">tables:</span> 
+      - users
+      - orders
+
+  <span class="syntax-key">transform:</span>
+    <span class="syntax-prop">mask_pii:</span> true
+    <span class="syntax-prop">batch_size:</span> 5000
+
+  <span class="syntax-key">destination:</span>
+    <span class="syntax-prop">type:</span> snowflake
+    <span class="syntax-prop">warehouse:</span> compute_wh
+    <span class="syntax-comment"># Auto-creates schema if missing</span>
+    <span class="syntax-prop">auto_schema:</span> true
+</pre>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <!-- Security Section -->
+    <section id="security" class="py-16 md:py-24 bg-[#050505] relative border-b border-white/5">
+         <div class="absolute inset-0 bg-radial-gradient from-synqPurple/5 to-transparent opacity-20 pointer-events-none"></div>
+
+         <div class="max-w-7xl mx-auto px-6">
+            <div class="flex flex-col md:flex-row items-center gap-12 md:gap-20">
+                <div class="flex-1 reveal-on-scroll">
+                    <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full border border-synqPurple/50 bg-synqPurple/10 text-synqPurple text-xs font-mono mb-6 shadow-[0_0_15px_rgba(189,0,255,0.2)]">
+                        <span class="relative flex h-2 w-2">
+                            <span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-synqPurple opacity-75"></span>
+                            <span class="relative inline-flex rounded-full h-2 w-2 bg-synqPurple"></span>
+                        </span>
+                        SECURITY SUITE
+                    </div>
+                    <h2 class="text-3xl md:text-4xl font-bold text-white mb-6">Built-in PII Scanner</h2>
+                    <p class="text-slate-400 mb-8 leading-relaxed">
+                        Don't just move data—inspect it. Synq includes a native PII scanner to detect exposed sensitive data before it leaves your source.
+                        Apply deterministic masking on the fly.
+                    </p>
+                    <ul class="space-y-4 text-slate-300">
+                        <li class="flex items-center gap-3">
+                            <div class="w-8 h-8 rounded bg-synqPurple/10 flex items-center justify-center text-synqPurple">
+                                <i data-lucide="scan" class="w-4 h-4"></i>
+                            </div>
+                            <span>Auto-detect Credit Cards & SSNs</span>
+                        </li>
+                         <li class="flex items-center gap-3">
+                            <div class="w-8 h-8 rounded bg-synqPurple/10 flex items-center justify-center text-synqPurple">
+                                <i data-lucide="eye-off" class="w-4 h-4"></i>
+                            </div>
+                            <span>Deterministic Masking (Partial or Full)</span>
+                        </li>
+                    </ul>
+                </div>
+
+                <div class="flex-1 w-full reveal-on-scroll" style="transition-delay: 200ms;">
+                    <div class="glass-card rounded-xl p-0 overflow-hidden border border-synqPurple/20">
+                        <div class="bg-[#1a1a1a] px-4 py-2 border-b border-white/5 flex items-center gap-2">
+                             <div class="flex gap-1.5">
+                                <div class="w-3 h-3 rounded-full bg-red-500/50"></div>
+                                <div class="w-3 h-3 rounded-full bg-yellow-500/50"></div>
+                                <div class="w-3 h-3 rounded-full bg-green-500/50"></div>
+                            </div>
+                            <div class="text-[10px] text-slate-500 font-mono ml-2">bash — 80x24</div>
+                        </div>
+                        <div class="p-6 font-mono text-xs md:text-sm bg-[#0a0a0a]">
+                            <div class="text-slate-400 mb-2">$ synq audit --source mysql://user:pass@prod-db</div>
+                            <div class="text-synqCyan mb-1">[INFO] Connecting to MySQL adapter...</div>
+                            <div class="text-synqCyan mb-4">[INFO] Starting schema scan...</div>
+                            
+                            <div class="text-synqAmber mb-1">[WARN] Potential PII found in table 'customers'</div>
+                            <div class="text-slate-300 pl-4 mb-1">└─ Column: <span class="text-white font-bold">email</span> (Pattern: EmailAddress)</div>
+                            <div class="text-slate-300 pl-4 mb-4">└─ Column: <span class="text-white font-bold">cc_num</span> (Pattern: CreditCard)</div>
+
+                            <div class="text-synqEmerald">[SUCCESS] Audit report generated: audit_report.json</div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+         </div>
+    </section>
+
+    <!-- Savings Section (Formerly Pricing) -->
+    <section id="savings" class="py-16 md:py-32 bg-[#050505] relative">
         <div class="absolute inset-0 bg-radial-gradient from-synqCyan/5 to-transparent opacity-30 pointer-events-none"></div>
         
-        <div class="max-w-4xl mx-auto px-4 sm:px-6 relative z-10">
+        <div class="max-w-7xl mx-auto px-4 sm:px-6 relative z-10">
             <h2 class="text-3xl md:text-4xl font-bold text-white mb-4 text-center reveal-on-scroll">Calculate Your Savings</h2>
             <p class="text-slate-400 text-center mb-12 md:mb-16 reveal-on-scroll text-sm md:text-base">Stop paying for row volume. Start paying for compute.</p>
             
-            <div class="glass-card rounded-3xl p-6 md:p-12 border border-white/10 reveal-on-scroll">
+            <!-- Calculator -->
+            <div class="max-w-5xl mx-auto glass-card rounded-3xl p-6 md:p-12 border border-white/10 reveal-on-scroll mb-16">
                 <div class="mb-8 md:mb-12">
                     <div class="flex justify-between mb-6">
                         <label class="text-white font-mono font-bold tracking-wide text-sm md:text-base">MONTHLY ROWS</label>
@@ -484,12 +718,12 @@
                     </div>
                     
                     <div class="relative w-full h-4">
-                        <input type="range" id="rows-slider" min="1" max="500" value="50" class="w-full h-full bg-slate-800 rounded-full appearance-none cursor-pointer accent-synqCyan relative z-10 opacity-0 touch-none">
+                        <input type="range" id="rows-slider" min="1" max="500" value="50" step="1" class="w-full h-full bg-slate-800 rounded-full appearance-none cursor-pointer accent-synqCyan relative z-10 opacity-0 touch-none">
                         <!-- Custom track visual -->
                         <div class="absolute inset-0 bg-slate-800 rounded-full overflow-hidden pointer-events-none">
-                            <div id="slider-track" class="h-full bg-gradient-to-r from-synqCyan to-synqEmerald w-[10%] transition-all duration-75"></div>
+                            <div id="slider-track" class="h-full bg-gradient-to-r from-synqCyan to-synqEmerald w-[10%] transition-all duration-75 ease-out"></div>
                         </div>
-                        <div id="slider-thumb" class="absolute top-1/2 -translate-y-1/2 w-6 h-6 bg-white rounded-full shadow-[0_0_15px_rgba(0,240,255,0.8)] pointer-events-none transition-all duration-75 left-[10%] border-2 border-synqCyan"></div>
+                        <div id="slider-thumb" class="absolute top-1/2 -translate-y-1/2 w-6 h-6 bg-white rounded-full shadow-[0_0_15px_rgba(0,240,255,0.8)] pointer-events-none transition-all duration-75 ease-out left-[10%] border-2 border-synqCyan"></div>
                     </div>
 
                     <div class="flex justify-between text-[10px] md:text-xs text-slate-500 mt-4 font-mono font-bold">
@@ -500,20 +734,43 @@
                     </div>
                 </div>
 
-                <div class="grid grid-cols-1 md:grid-cols-2 gap-6 md:gap-8 pt-8 border-t border-white/10">
+                <div class="grid grid-cols-1 md:grid-cols-3 gap-6 md:gap-8 pt-8 border-t border-white/10">
+                    <!-- Fivetran Card -->
                     <div class="text-center p-6 md:p-8 rounded-2xl bg-[#2A1010] border border-red-500/20 relative overflow-hidden group">
                         <div class="text-xs text-red-400 mb-3 font-mono font-bold tracking-widest uppercase">Fivetran Cost</div>
-                        <div id="fivetran-cost" class="text-4xl md:text-5xl font-bold text-white mb-2">$2,000</div>
+                        <div id="fivetran-cost" class="text-3xl md:text-4xl font-bold text-white mb-2">$2,000</div>
                         <div class="text-[10px] md:text-xs text-slate-500">Est. based on MAR pricing</div>
                     </div>
 
+                    <!-- Airbyte Card -->
+                    <div class="text-center p-6 md:p-8 rounded-2xl bg-[#1e1b4b] border border-indigo-500/20 relative overflow-hidden group">
+                         <div class="absolute top-0 right-0 w-32 h-32 bg-indigo-500/10 blur-[50px]"></div>
+                        <div class="text-xs text-indigo-400 mb-3 font-mono font-bold tracking-widest uppercase">Airbyte Cloud</div>
+                        <div id="airbyte-cost" class="text-3xl md:text-4xl font-bold text-white mb-2">$1,500</div>
+                        <div class="text-[10px] md:text-xs text-slate-500">Est. based on volume/credits</div>
+                    </div>
+
+                    <!-- Synq Card -->
                     <div class="text-center p-6 md:p-8 rounded-2xl bg-gradient-to-br from-synqCyan/10 to-[#004d40] border border-synqCyan/30 relative overflow-hidden group">
                         <div class="absolute top-0 right-0 w-32 h-32 bg-synqCyan/20 blur-[50px]"></div>
                         <div class="text-xs text-synqCyan mb-3 font-mono font-bold tracking-widest uppercase">Synq Cost</div>
-                        <div id="synq-cost" class="text-4xl md:text-5xl font-bold text-white mb-2 drop-shadow-[0_0_10px_rgba(0,240,255,0.3)]">$5</div>
+                        <div id="synq-cost" class="text-3xl md:text-4xl font-bold text-white mb-2 drop-shadow-[0_0_10px_rgba(0,240,255,0.3)]">$5</div>
                         <div class="text-[10px] md:text-xs text-synqCyan/70">Cost of 1x t3.micro instance</div>
                     </div>
                 </div>
+            </div>
+
+            <!-- Open Source Banner (Replaces Pricing Cards) -->
+            <div class="text-center mt-16 reveal-on-scroll">
+                <h3 class="text-2xl font-bold text-white mb-4">100% Open Source</h3>
+                <p class="text-slate-400 max-w-2xl mx-auto mb-8">
+                    Synq is MIT licensed. No feature gating. No row limits. <br>
+                    Run it on your laptop, your server, or your cloud.
+                </p>
+                <a href="https://github.com/anubhav-auth/synq" target="_blank" class="inline-flex items-center gap-2 bg-white text-black px-8 py-4 rounded-full font-bold hover:bg-synqCyan transition-all hover:scale-105 hover:shadow-[0_0_30px_rgba(0,240,255,0.4)]">
+                    <i data-lucide="github" class="w-5 h-5"></i>
+                    Start Building for Free
+                </a>
             </div>
         </div>
     </section>
@@ -569,6 +826,18 @@
     <script>
         lucide.createIcons();
 
+        // --- Copy to Clipboard Logic ---
+        const copyInstallCmd = () => {
+            const textToCopy = "brew install synq";
+            navigator.clipboard.writeText(textToCopy).then(() => {
+                const toast = document.getElementById('toast');
+                toast.className = "show";
+                setTimeout(function(){ toast.className = toast.className.replace("show", ""); }, 3000);
+            }).catch(err => {
+                console.error('Failed to copy: ', err);
+            });
+        };
+
         // --- Mobile Menu Toggle ---
         const initMobileMenu = () => {
             const btn = document.getElementById('mobile-menu-btn');
@@ -595,68 +864,85 @@
             document.querySelectorAll('.reveal-on-scroll').forEach(el => observer.observe(el));
         };
 
-        // --- 1. Cinematic Hero 3D Scene (Seamless Warp Tunnel) ---
+        // --- 1. Cinematic Hero 3D Scene (Data Stream) ---
         const initHeroScene = () => {
             const container = document.getElementById('canvas-hero');
             const scene = new THREE.Scene();
-            scene.fog = new THREE.FogExp2(0x050505, 0.003); 
+            // Match the background color for a seamless blend
+            const bgColor = new THREE.Color('#050505');
+            scene.fog = new THREE.Fog(bgColor, 10, 150); 
 
-            const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 2000);
-            camera.position.z = 100;
+            const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+            camera.position.z = 50;
+            camera.position.y = 5;
 
             const renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true });
             renderer.setSize(window.innerWidth, window.innerHeight);
             renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
             container.appendChild(renderer.domElement);
 
-            // Particles - Infinite Tunnel Effect
-            const geometry = new THREE.BufferGeometry();
-            const count = 5000;
-            const positions = new Float32Array(count * 3);
-            const colors = new Float32Array(count * 3);
-            
-            for(let i=0; i<count * 3; i+=3) {
-                positions[i] = (Math.random() - 0.5) * 800; 
-                positions[i+1] = (Math.random() - 0.5) * 800; 
-                positions[i+2] = Math.random() * 2000 - 1000; 
-                
-                const isCyan = Math.random() > 0.5;
-                colors[i] = isCyan ? 0 : 0;
-                colors[i+1] = isCyan ? 0.94 : 1; 
-                colors[i+2] = isCyan ? 1 : 0.58; 
-            }
-
-            geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-            geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-
-            const material = new THREE.PointsMaterial({
-                size: 2,
-                vertexColors: true,
-                transparent: true,
-                opacity: 0.8,
-                sizeAttenuation: true
+            // Create Data Stream Tubes
+            const curveCount = 30;
+            const tubes = [];
+            const tubeMaterial = new THREE.MeshBasicMaterial({ 
+                color: 0x00F0FF, 
+                transparent: true, 
+                opacity: 0.15,
+                wireframe: false
             });
 
-            const starField = new THREE.Points(geometry, material);
-            scene.add(starField);
+            const highlightMaterial = new THREE.MeshBasicMaterial({ 
+                color: 0x00FF94, 
+                transparent: true, 
+                opacity: 0.4 
+            });
 
+            for (let i = 0; i < curveCount; i++) {
+                // Create a smooth curve
+                const points = [];
+                const xOffset = (Math.random() - 0.5) * 80;
+                const yOffset = (Math.random() - 0.5) * 40;
+                
+                for (let j = 0; j < 10; j++) {
+                    points.push(new THREE.Vector3(
+                        xOffset + Math.sin(j * 0.5) * 5, 
+                        yOffset + Math.cos(j * 0.3) * 5, 
+                        -j * 20
+                    ));
+                }
+                
+                const curve = new THREE.CatmullRomCurve3(points);
+                const geometry = new THREE.TubeGeometry(curve, 64, 0.2, 8, false);
+                
+                // Randomly assign a material (highlight vs normal)
+                const isHighlight = Math.random() > 0.8;
+                const material = isHighlight ? highlightMaterial : tubeMaterial;
+                
+                const tube = new THREE.Mesh(geometry, material);
+                scene.add(tube);
+                tubes.push({ mesh: tube, speed: Math.random() * 0.2 + 0.1, zOffset: 0 });
+            }
+
+            // Animation Loop
             const animate = () => {
                 requestAnimationFrame(animate);
                 
-                const positions = starField.geometry.attributes.position.array;
-                
-                for(let i=2; i<count*3; i+=3) {
-                    positions[i] += 6; 
+                tubes.forEach(item => {
+                    item.zOffset += item.speed;
+                    // Move the tube forward
+                    item.mesh.position.z += item.speed * 2;
                     
-                    if(positions[i] > 200) {
-                        positions[i] = -1500;
-                        positions[i-2] = (Math.random() - 0.5) * 800;
-                        positions[i-1] = (Math.random() - 0.5) * 800;
+                    // Reset if it passes the camera
+                    if (item.mesh.position.z > 100) {
+                        item.mesh.position.z = -50;
                     }
-                }
+                });
                 
-                starField.geometry.attributes.position.needsUpdate = true;
-                starField.rotation.z += 0.0005; 
+                // Gentle camera sway
+                const time = Date.now() * 0.0002;
+                camera.position.x = Math.sin(time) * 2;
+                camera.position.y = Math.cos(time * 0.8) * 2 + 5;
+                camera.lookAt(0, 0, -50);
 
                 renderer.render(scene, camera);
             };
@@ -783,7 +1069,10 @@
             const thumb = document.getElementById('slider-thumb');
             const display = document.getElementById('rows-display');
             const fivetranCost = document.getElementById('fivetran-cost');
+            const airbyteCost = document.getElementById('airbyte-cost');
             const synqCost = document.getElementById('synq-cost');
+
+            let ticking = false;
 
             const calculate = () => {
                 const rows = parseInt(slider.value);
@@ -793,20 +1082,36 @@
                 track.style.width = `${percent}%`;
                 thumb.style.left = `${percent}%`;
                 
+                // Fivetran Cost: High Base + High Scaling
                 let fCost = 0;
                 if (rows < 1) fCost = 0; 
                 else fCost = 500 + (rows * 35); 
-
                 fivetranCost.innerText = `$${fCost.toLocaleString()}`;
+
+                // Airbyte Cost: Medium Base + Medium Scaling (simulated cloud pricing)
+                let aCost = 0;
+                if (rows < 1) aCost = 0;
+                else aCost = 250 + (rows * 25);
+                airbyteCost.innerText = `$${aCost.toLocaleString()}`;
                 
+                // Synq Cost: Low Infrastructure Flat Rate
                 let sCost = 5;
                 if(rows > 100) sCost = 15;
                 if(rows > 300) sCost = 30;
-                
                 synqCost.innerText = `$${sCost}`;
+
+                ticking = false;
             };
 
-            slider.addEventListener('input', calculate);
+            // Use requestAnimationFrame for smooth UI updates without blocking main thread
+            slider.addEventListener('input', () => {
+                if (!ticking) {
+                    window.requestAnimationFrame(calculate);
+                    ticking = true;
+                }
+            });
+
+            // Initial calculation
             calculate();
         };
 
