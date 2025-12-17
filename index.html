@@ -144,6 +144,13 @@
                 <!-- Logo removed as requested, just text -->
                 <span class="font-bold text-2xl tracking-wide text-white font-mono hover:text-synqCyan transition-colors">SYN<span class="text-synqCyan">Q</span></span>
             </div>
+            
+            <!-- Mobile Menu Button -->
+            <button id="mobile-menu-btn" class="md:hidden text-white focus:outline-none">
+                <i data-lucide="menu" class="w-6 h-6"></i>
+            </button>
+
+            <!-- Desktop Menu -->
             <div class="hidden md:flex items-center gap-8 text-sm font-medium text-slate-400">
                 <a href="#comparison" class="hover:text-white transition-colors relative group">
                     Vs Competitors
@@ -162,10 +169,18 @@
                 </a>
             </div>
         </div>
+
+        <!-- Mobile Menu (Hidden by default) -->
+        <div id="mobile-menu" class="hidden md:hidden bg-[#050505] border-b border-white/10 absolute top-20 left-0 w-full px-6 py-4 flex-col gap-4 z-50 shadow-2xl">
+            <a href="#comparison" class="text-slate-300 hover:text-white block py-3 border-b border-white/5">Vs Competitors</a>
+            <a href="#architecture" class="text-slate-300 hover:text-white block py-3 border-b border-white/5">Architecture</a>
+            <a href="#calculator" class="text-slate-300 hover:text-white block py-3 border-b border-white/5">Pricing</a>
+            <a href="https://github.com/anubhav-auth/synq" target="_blank" class="text-synqCyan block py-3 font-mono">GitHub Repo -></a>
+        </div>
     </nav>
 
     <!-- Hero Section -->
-    <header class="relative w-full min-h-screen flex flex-col justify-center items-center overflow-hidden pt-20">
+    <header class="relative w-full min-h-screen flex flex-col justify-center items-center overflow-hidden pt-32 pb-16 md:pt-20 md:pb-0">
         <!-- 3D Canvas Background -->
         <div id="canvas-hero" class="absolute inset-0 z-0 opacity-100"></div>
         
@@ -173,8 +188,9 @@
         <div class="absolute inset-0 bg-gradient-to-t from-[#050505] via-transparent to-transparent z-0 pointer-events-none"></div>
 
         <!-- Hero Content -->
-        <div class="relative z-10 max-w-6xl mx-auto px-6 text-center">
-            <div class="inline-flex items-center gap-3 px-4 py-2 rounded-full border border-synqCyan/30 bg-synqCyan/5 text-synqCyan text-xs font-mono mb-10 backdrop-blur-md shadow-[0_0_20px_rgba(0,240,255,0.1)] reveal-on-scroll">
+        <div class="relative z-10 max-w-6xl mx-auto px-4 sm:px-6 text-center mt-4 md:mt-0">
+            <!-- Added top margin to fix spacing -->
+            <div class="inline-flex items-center gap-3 px-4 py-2 rounded-full border border-synqCyan/30 bg-synqCyan/5 text-synqCyan text-xs font-mono mb-8 md:mb-10 backdrop-blur-md shadow-[0_0_20px_rgba(0,240,255,0.1)] reveal-on-scroll mt-8 md:mt-0">
                 <span class="relative flex h-2 w-2">
                   <span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-synqCyan opacity-75"></span>
                   <span class="relative inline-flex rounded-full h-2 w-2 bg-synqCyan"></span>
@@ -184,82 +200,82 @@
                 <span class="text-white">192k rows/sec benchmark</span>
             </div>
             
-            <h1 class="text-6xl md:text-8xl font-bold text-white mb-8 tracking-tight leading-none glow-text reveal-on-scroll" style="transition-delay: 100ms;">
+            <h1 class="text-4xl sm:text-5xl md:text-8xl font-bold text-white mb-6 md:mb-8 tracking-tight leading-tight md:leading-none glow-text reveal-on-scroll" style="transition-delay: 100ms;">
                 HIGH-PERFORMANCE <br>
                 <span class="text-gradient-cyan">DATA MOVEMENT</span>
             </h1>
             
-            <p class="text-xl md:text-2xl text-slate-400 max-w-2xl mx-auto mb-12 font-light leading-relaxed reveal-on-scroll" style="transition-delay: 200ms;">
+            <p class="text-lg md:text-2xl text-slate-400 max-w-2xl mx-auto mb-8 md:mb-12 font-light leading-relaxed reveal-on-scroll px-2" style="transition-delay: 200ms;">
                 A streaming engine for database migration and synchronization.
-                <span class="block mt-2 text-white font-normal">Zero middleware. Zero containers. Zero volume tax.</span>
+                <span class="block mt-2 text-white font-normal">Zero middleware. <strong>Air-gapped Secure.</strong> Zero volume tax.</span>
             </p>
             
-            <div class="flex flex-col sm:flex-row items-center justify-center gap-6 reveal-on-scroll" style="transition-delay: 300ms;">
-                <button class="group h-14 px-8 rounded-lg flex items-center justify-center bg-white text-black font-bold hover:bg-synqCyan hover:shadow-[0_0_40px_rgba(0,240,255,0.4)] transition-all transform hover:-translate-y-1">
+            <div class="flex flex-col sm:flex-row items-center justify-center gap-4 md:gap-6 reveal-on-scroll w-full sm:w-auto px-4 sm:px-0" style="transition-delay: 300ms;">
+                <button class="w-full sm:w-auto group h-12 md:h-14 px-8 rounded-lg flex items-center justify-center bg-white text-black font-bold hover:bg-synqCyan hover:shadow-[0_0_40px_rgba(0,240,255,0.4)] transition-all transform hover:-translate-y-1">
                     <i data-lucide="terminal" class="w-5 h-5 mr-3 group-hover:animate-pulse"></i>
                     brew install synq
                 </button>
-                <button class="h-14 px-8 rounded-lg flex items-center justify-center border border-white/20 text-white font-mono hover:border-synqCyan hover:text-synqCyan transition-all glass-card hover:bg-white/5">
+                <button class="w-full sm:w-auto h-12 md:h-14 px-8 rounded-lg flex items-center justify-center border border-white/20 text-white font-mono hover:border-synqCyan hover:text-synqCyan transition-all glass-card hover:bg-white/5">
                     Read the Docs
                 </button>
             </div>
 
             <!-- Stats Bar -->
-            <div class="mt-24 grid grid-cols-2 md:grid-cols-4 gap-6 max-w-5xl mx-auto w-full reveal-on-scroll" style="transition-delay: 400ms;">
-                <div class="glass-card p-6 rounded-xl text-center border-t-2 border-t-synqCyan">
-                    <div class="text-3xl font-bold text-white font-mono mb-1">192k</div>
-                    <div class="text-xs text-slate-400 uppercase tracking-widest font-semibold">Rows / Sec</div>
+            <div class="mt-12 md:mt-24 grid grid-cols-2 md:grid-cols-4 gap-3 md:gap-6 max-w-5xl mx-auto w-full reveal-on-scroll px-2 sm:px-0" style="transition-delay: 400ms;">
+                <div class="glass-card p-4 md:p-6 rounded-xl text-center border-t-2 border-t-synqCyan">
+                    <div class="text-xl sm:text-3xl font-bold text-white font-mono mb-1">192k</div>
+                    <div class="text-[10px] sm:text-xs text-slate-400 uppercase tracking-widest font-semibold">Rows / Sec</div>
                 </div>
-                <div class="glass-card p-6 rounded-xl text-center border-t-2 border-t-synqEmerald">
-                    <div class="text-3xl font-bold text-white font-mono mb-1">150MB</div>
-                    <div class="text-xs text-slate-400 uppercase tracking-widest font-semibold">Memory Footprint</div>
+                <div class="glass-card p-4 md:p-6 rounded-xl text-center border-t-2 border-t-synqEmerald">
+                    <div class="text-xl sm:text-3xl font-bold text-white font-mono mb-1">150MB</div>
+                    <div class="text-[10px] sm:text-xs text-slate-400 uppercase tracking-widest font-semibold">Memory Footprint</div>
                 </div>
-                <div class="glass-card p-6 rounded-xl text-center border-t-2 border-t-synqPurple">
-                    <div class="text-3xl font-bold text-white font-mono mb-1">1</div>
-                    <div class="text-xs text-slate-400 uppercase tracking-widest font-semibold">Binary File</div>
+                <div class="glass-card p-4 md:p-6 rounded-xl text-center border-t-2 border-t-synqPurple">
+                    <div class="text-xl sm:text-3xl font-bold text-white font-mono mb-1">1</div>
+                    <div class="text-[10px] sm:text-xs text-slate-400 uppercase tracking-widest font-semibold">Binary File</div>
                 </div>
-                <div class="glass-card p-6 rounded-xl text-center border-t-2 border-t-white">
-                    <div class="text-3xl font-bold text-white font-mono mb-1">$0</div>
-                    <div class="text-xs text-slate-400 uppercase tracking-widest font-semibold">Per Row Cost</div>
+                <div class="glass-card p-4 md:p-6 rounded-xl text-center border-t-2 border-t-white">
+                    <div class="text-xl sm:text-3xl font-bold text-white font-mono mb-1">$0</div>
+                    <div class="text-[10px] sm:text-xs text-slate-400 uppercase tracking-widest font-semibold">Per Row Cost</div>
                 </div>
             </div>
         </div>
     </header>
 
     <!-- Deep Dive Comparison Section -->
-    <section id="comparison" class="py-32 bg-[#050505] relative">
+    <section id="comparison" class="py-16 md:py-32 bg-[#050505] relative">
         <div class="absolute inset-0 bg-grid-pattern opacity-[0.05]"></div>
         <div class="absolute top-0 left-1/2 -translate-x-1/2 w-full max-w-3xl h-[500px] bg-synqCyan/10 blur-[120px] rounded-full pointer-events-none"></div>
 
-        <div class="max-w-7xl mx-auto px-6 relative z-10">
-            <div class="mb-20 text-center reveal-on-scroll">
-                <h2 class="text-4xl md:text-5xl font-bold text-white mb-6">Escape the "Middleware Tax"</h2>
-                <p class="text-slate-400 text-lg max-w-2xl mx-auto">
+        <div class="max-w-7xl mx-auto px-4 sm:px-6 relative z-10">
+            <div class="mb-12 md:mb-20 text-center reveal-on-scroll">
+                <h2 class="text-3xl md:text-5xl font-bold text-white mb-4 md:mb-6 leading-tight">Escape the "Middleware Tax"</h2>
+                <p class="text-slate-400 text-base md:text-lg max-w-2xl mx-auto px-2">
                     Traditional ETL tools charge you for volume and slow you down with middleware. 
-                    <br>Synq runs on your metal, at your speed.
+                    <br class="hidden md:block">Synq runs on your metal, at your speed.
                 </p>
             </div>
 
-            <div class="grid grid-cols-1 lg:grid-cols-3 gap-8 items-start">
+            <div class="grid grid-cols-1 lg:grid-cols-3 gap-6 md:gap-8 items-start">
                 
                 <!-- Synq Card (Highlighted) -->
-                <div class="glass-card rounded-2xl p-8 border border-synqCyan/30 relative overflow-hidden group transform hover:-translate-y-2 transition-all duration-500 reveal-on-scroll">
+                <div class="glass-card rounded-2xl p-6 md:p-8 border border-synqCyan/30 relative overflow-hidden group transform hover:-translate-y-2 transition-all duration-500 reveal-on-scroll order-1 lg:order-2 lg:-mt-6">
                     <div class="absolute inset-0 bg-gradient-to-b from-synqCyan/5 to-transparent opacity-50"></div>
                     <div class="absolute top-0 right-0 bg-synqCyan text-black text-[10px] font-bold px-3 py-1 rounded-bl shadow-[0_0_10px_rgba(0,240,255,0.5)]">ENGINEERING CHOICE</div>
                     
                     <div class="relative z-10">
-                        <div class="flex items-center gap-4 mb-8">
+                        <div class="flex items-center gap-4 mb-6 md:mb-8">
                             <div class="w-12 h-12 rounded-lg bg-synqCyan/10 flex items-center justify-center border border-synqCyan/50 text-synqCyan">
                                 <i data-lucide="zap" class="w-6 h-6"></i>
                             </div>
                             <div>
-                                <h3 class="text-2xl font-bold text-white">Synq</h3>
+                                <h3 class="text-xl md:text-2xl font-bold text-white">Synq</h3>
                                 <p class="text-xs text-synqCyan font-mono">Open Source Engine</p>
                             </div>
                         </div>
 
                         <!-- Visual Metrics -->
-                        <div class="space-y-6 mb-8">
+                        <div class="space-y-4 md:space-y-6 mb-6 md:mb-8">
                             <div>
                                 <div class="flex justify-between text-xs font-mono mb-2 text-slate-400">
                                     <span>LATENCY</span>
@@ -280,17 +296,17 @@
                             </div>
                         </div>
 
-                        <ul class="space-y-4 border-t border-white/10 pt-6">
+                        <ul class="space-y-3 md:space-y-4 border-t border-white/10 pt-4 md:pt-6">
                             <li class="flex items-start gap-3">
-                                <i data-lucide="check" class="w-5 h-5 text-synqCyan mt-0.5"></i>
+                                <i data-lucide="check" class="w-5 h-5 text-synqCyan mt-0.5 shrink-0"></i>
                                 <span class="text-slate-300 text-sm"><strong>Zero-Copy Memory:</strong> No serialization overhead.</span>
                             </li>
                             <li class="flex items-start gap-3">
-                                <i data-lucide="check" class="w-5 h-5 text-synqCyan mt-0.5"></i>
-                                <span class="text-slate-300 text-sm"><strong>Private:</strong> Data never leaves your VPC.</span>
+                                <i data-lucide="check" class="w-5 h-5 text-synqCyan mt-0.5 shrink-0"></i>
+                                <span class="text-slate-300 text-sm"><strong>Air-gapped:</strong> No internet needed. 100% Private.</span>
                             </li>
                             <li class="flex items-start gap-3">
-                                <i data-lucide="check" class="w-5 h-5 text-synqCyan mt-0.5"></i>
+                                <i data-lucide="check" class="w-5 h-5 text-synqCyan mt-0.5 shrink-0"></i>
                                 <span class="text-slate-300 text-sm"><strong>Type Safe:</strong> Native Go structs.</span>
                             </li>
                         </ul>
@@ -298,19 +314,19 @@
                 </div>
 
                 <!-- Airbyte Card -->
-                <div class="glass-card rounded-2xl p-8 border border-white/5 opacity-80 hover:opacity-100 transition-all reveal-on-scroll" style="transition-delay: 100ms;">
-                    <div class="flex items-center gap-4 mb-8">
+                <div class="glass-card rounded-2xl p-6 md:p-8 border border-white/5 opacity-80 hover:opacity-100 transition-all reveal-on-scroll order-2 lg:order-1" style="transition-delay: 100ms;">
+                    <div class="flex items-center gap-4 mb-6 md:mb-8">
                         <div class="w-12 h-12 rounded-lg bg-white/5 flex items-center justify-center border border-white/10 text-slate-400">
                             <i data-lucide="box" class="w-6 h-6"></i>
                         </div>
                         <div>
-                            <h3 class="text-2xl font-bold text-slate-200">Airbyte OSS</h3>
+                            <h3 class="text-xl md:text-2xl font-bold text-slate-200">Airbyte OSS</h3>
                             <p class="text-xs text-slate-500 font-mono">Container Platform</p>
                         </div>
                     </div>
 
                     <!-- Visual Metrics -->
-                     <div class="space-y-6 mb-8 opacity-70">
+                     <div class="space-y-4 md:space-y-6 mb-6 md:mb-8 opacity-70">
                         <div>
                             <div class="flex justify-between text-xs font-mono mb-2 text-slate-400">
                                 <span>LATENCY</span>
@@ -331,32 +347,32 @@
                         </div>
                     </div>
 
-                    <ul class="space-y-4 border-t border-white/10 pt-6 text-slate-400 text-sm">
+                    <ul class="space-y-3 md:space-y-4 border-t border-white/10 pt-4 md:pt-6 text-slate-400 text-sm">
                         <li class="flex items-start gap-3">
-                            <i data-lucide="x" class="w-5 h-5 text-synqAmber mt-0.5"></i>
+                            <i data-lucide="x" class="w-5 h-5 text-synqAmber mt-0.5 shrink-0"></i>
                             <span><strong>Heavy:</strong> Requires 8GB+ RAM to idle.</span>
                         </li>
                         <li class="flex items-start gap-3">
-                            <i data-lucide="x" class="w-5 h-5 text-synqAmber mt-0.5"></i>
+                            <i data-lucide="x" class="w-5 h-5 text-synqAmber mt-0.5 shrink-0"></i>
                             <span><strong>Container Sprawl:</strong> One pod per connector.</span>
                         </li>
                     </ul>
                 </div>
 
                 <!-- Fivetran Card -->
-                <div class="glass-card rounded-2xl p-8 border border-white/5 opacity-80 hover:opacity-100 transition-all reveal-on-scroll" style="transition-delay: 200ms;">
-                    <div class="flex items-center gap-4 mb-8">
+                <div class="glass-card rounded-2xl p-6 md:p-8 border border-white/5 opacity-80 hover:opacity-100 transition-all reveal-on-scroll order-3 lg:order-3" style="transition-delay: 200ms;">
+                    <div class="flex items-center gap-4 mb-6 md:mb-8">
                         <div class="w-12 h-12 rounded-lg bg-synqRed/10 flex items-center justify-center border border-synqRed/20 text-synqRed">
                             <i data-lucide="cloud" class="w-6 h-6"></i>
                         </div>
                         <div>
-                            <h3 class="text-2xl font-bold text-slate-200">Fivetran</h3>
+                            <h3 class="text-xl md:text-2xl font-bold text-slate-200">Fivetran</h3>
                             <p class="text-xs text-slate-500 font-mono">SaaS Provider</p>
                         </div>
                     </div>
 
                     <!-- Visual Metrics -->
-                    <div class="space-y-6 mb-8 opacity-70">
+                    <div class="space-y-4 md:space-y-6 mb-6 md:mb-8 opacity-70">
                         <div>
                             <div class="flex justify-between text-xs font-mono mb-2 text-slate-400">
                                 <span>LATENCY</span>
@@ -377,13 +393,13 @@
                         </div>
                     </div>
 
-                    <ul class="space-y-4 border-t border-white/10 pt-6 text-slate-400 text-sm">
+                    <ul class="space-y-3 md:space-y-4 border-t border-white/10 pt-4 md:pt-6 text-slate-400 text-sm">
                         <li class="flex items-start gap-3">
-                            <i data-lucide="x" class="w-5 h-5 text-synqRed mt-0.5"></i>
+                            <i data-lucide="x" class="w-5 h-5 text-synqRed mt-0.5 shrink-0"></i>
                             <span><strong>Security Risk:</strong> Data leaves your VPC.</span>
                         </li>
                         <li class="flex items-start gap-3">
-                            <i data-lucide="x" class="w-5 h-5 text-synqRed mt-0.5"></i>
+                            <i data-lucide="x" class="w-5 h-5 text-synqRed mt-0.5 shrink-0"></i>
                             <span><strong>Cost Prohibitive:</strong> Charges per row.</span>
                         </li>
                     </ul>
@@ -394,12 +410,12 @@
     </section>
 
     <!-- Architecture Visualization -->
-    <section id="architecture" class="py-24 bg-[#080808] overflow-hidden border-y border-white/5">
-        <div class="max-w-7xl mx-auto px-6">
-            <div class="grid grid-cols-1 md:grid-cols-2 gap-20 items-center">
+    <section id="architecture" class="py-16 md:py-24 bg-[#080808] overflow-hidden border-y border-white/5">
+        <div class="max-w-7xl mx-auto px-4 sm:px-6">
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-12 md:gap-20 items-center">
                 
                 <!-- Diagram Side -->
-                <div class="relative h-[450px] w-full glass-card rounded-2xl border border-white/10 overflow-hidden reveal-on-scroll">
+                <div class="relative h-[300px] md:h-[450px] w-full glass-card rounded-2xl border border-white/10 overflow-hidden reveal-on-scroll order-2 md:order-1">
                     <div class="absolute top-4 left-4 z-10 flex gap-2">
                          <span class="text-[10px] font-mono text-synqCyan bg-synqCyan/10 px-2 py-1 rounded border border-synqCyan/20">REACTOR CORE</span>
                          <span class="text-[10px] font-mono text-slate-400 bg-white/5 px-2 py-1 rounded border border-white/10">INTERNAL THREADS</span>
@@ -408,40 +424,40 @@
                 </div>
 
                 <!-- Explainer Side -->
-                <div class="reveal-on-scroll">
+                <div class="reveal-on-scroll order-1 md:order-2">
                     <h2 class="text-3xl md:text-4xl font-bold text-white mb-6">Why "No Docker"?</h2>
-                    <p class="text-slate-400 mb-10 leading-relaxed text-lg">
+                    <p class="text-slate-400 mb-8 md:mb-10 leading-relaxed text-base md:text-lg">
                         Competitors spawn a new Docker container for every connector, creating massive OS overhead. 
                         Synq compiles connectors as <strong>Go Libraries</strong> directly into the binary.
                     </p>
                     
-                    <div class="space-y-8">
-                        <div class="flex gap-5 group">
-                            <div class="w-14 h-14 rounded-xl bg-synqCyan/5 flex items-center justify-center shrink-0 border border-synqCyan/20 group-hover:border-synqCyan/50 transition-colors">
-                                <i data-lucide="cpu" class="text-synqCyan w-6 h-6"></i>
+                    <div class="space-y-6 md:space-y-8">
+                        <div class="flex gap-4 md:gap-5 group">
+                            <div class="w-12 h-12 md:w-14 md:h-14 rounded-xl bg-synqCyan/5 flex items-center justify-center shrink-0 border border-synqCyan/20 group-hover:border-synqCyan/50 transition-colors">
+                                <i data-lucide="cpu" class="text-synqCyan w-5 h-5 md:w-6 md:h-6"></i>
                             </div>
                             <div>
-                                <h4 class="text-white font-bold text-lg mb-2 group-hover:text-synqCyan transition-colors">Zero-Copy Memory</h4>
+                                <h4 class="text-white font-bold text-base md:text-lg mb-1 md:mb-2 group-hover:text-synqCyan transition-colors">Zero-Copy Memory</h4>
                                 <p class="text-sm text-slate-400 leading-relaxed">Data pointers are passed in memory. We avoid the JSON serialization/deserialization tax that kills Java/Python ETL tools.</p>
                             </div>
                         </div>
 
-                        <div class="flex gap-5 group">
-                            <div class="w-14 h-14 rounded-xl bg-synqCyan/5 flex items-center justify-center shrink-0 border border-synqCyan/20 group-hover:border-synqCyan/50 transition-colors">
-                                <i data-lucide="layers" class="text-synqCyan w-6 h-6"></i>
+                        <div class="flex gap-4 md:gap-5 group">
+                            <div class="w-12 h-12 md:w-14 md:h-14 rounded-xl bg-synqCyan/5 flex items-center justify-center shrink-0 border border-synqCyan/20 group-hover:border-synqCyan/50 transition-colors">
+                                <i data-lucide="layers" class="text-synqCyan w-5 h-5 md:w-6 md:h-6"></i>
                             </div>
                             <div>
-                                <h4 class="text-white font-bold text-lg mb-2 group-hover:text-synqCyan transition-colors">Global Batch Pool</h4>
+                                <h4 class="text-white font-bold text-base md:text-lg mb-1 md:mb-2 group-hover:text-synqCyan transition-colors">Global Batch Pool</h4>
                                 <p class="text-sm text-slate-400 leading-relaxed">Memory is allocated once and recycled instantly. This eliminates Garbage Collection spikes even at 100M+ rows.</p>
                             </div>
                         </div>
 
-                        <div class="flex gap-5 group">
-                            <div class="w-14 h-14 rounded-xl bg-synqCyan/5 flex items-center justify-center shrink-0 border border-synqCyan/20 group-hover:border-synqCyan/50 transition-colors">
-                                <i data-lucide="shield-check" class="text-synqCyan w-6 h-6"></i>
+                        <div class="flex gap-4 md:gap-5 group">
+                            <div class="w-12 h-12 md:w-14 md:h-14 rounded-xl bg-synqCyan/5 flex items-center justify-center shrink-0 border border-synqCyan/20 group-hover:border-synqCyan/50 transition-colors">
+                                <i data-lucide="shield-check" class="text-synqCyan w-5 h-5 md:w-6 md:h-6"></i>
                             </div>
                             <div>
-                                <h4 class="text-white font-bold text-lg mb-2 group-hover:text-synqCyan transition-colors">Type Safety</h4>
+                                <h4 class="text-white font-bold text-base md:text-lg mb-1 md:mb-2 group-hover:text-synqCyan transition-colors">Type Safety</h4>
                                 <p class="text-sm text-slate-400 leading-relaxed">Compile-time checks for data integrity across all adapters. If the schema maps, the data flows.</p>
                             </div>
                         </div>
@@ -453,22 +469,22 @@
     </section>
 
     <!-- Interactive Cost Estimator -->
-    <section id="calculator" class="py-32 bg-[#050505] relative">
+    <section id="calculator" class="py-16 md:py-32 bg-[#050505] relative">
         <div class="absolute inset-0 bg-radial-gradient from-synqCyan/5 to-transparent opacity-30 pointer-events-none"></div>
         
-        <div class="max-w-4xl mx-auto px-6 relative z-10">
-            <h2 class="text-4xl font-bold text-white mb-4 text-center reveal-on-scroll">Calculate Your Savings</h2>
-            <p class="text-slate-400 text-center mb-16 reveal-on-scroll">Stop paying for row volume. Start paying for compute.</p>
+        <div class="max-w-4xl mx-auto px-4 sm:px-6 relative z-10">
+            <h2 class="text-3xl md:text-4xl font-bold text-white mb-4 text-center reveal-on-scroll">Calculate Your Savings</h2>
+            <p class="text-slate-400 text-center mb-12 md:mb-16 reveal-on-scroll text-sm md:text-base">Stop paying for row volume. Start paying for compute.</p>
             
-            <div class="glass-card rounded-3xl p-8 md:p-12 border border-white/10 reveal-on-scroll">
-                <div class="mb-12">
+            <div class="glass-card rounded-3xl p-6 md:p-12 border border-white/10 reveal-on-scroll">
+                <div class="mb-8 md:mb-12">
                     <div class="flex justify-between mb-6">
-                        <label class="text-white font-mono font-bold tracking-wide">MONTHLY ROWS</label>
-                        <span id="rows-display" class="text-synqCyan font-bold font-mono text-2xl drop-shadow-[0_0_10px_rgba(0,240,255,0.5)]">50M</span>
+                        <label class="text-white font-mono font-bold tracking-wide text-sm md:text-base">MONTHLY ROWS</label>
+                        <span id="rows-display" class="text-synqCyan font-bold font-mono text-xl md:text-2xl drop-shadow-[0_0_10px_rgba(0,240,255,0.5)]">50M</span>
                     </div>
                     
                     <div class="relative w-full h-4">
-                        <input type="range" id="rows-slider" min="1" max="500" value="50" class="w-full h-full bg-slate-800 rounded-full appearance-none cursor-pointer accent-synqCyan relative z-10 opacity-0">
+                        <input type="range" id="rows-slider" min="1" max="500" value="50" class="w-full h-full bg-slate-800 rounded-full appearance-none cursor-pointer accent-synqCyan relative z-10 opacity-0 touch-none">
                         <!-- Custom track visual -->
                         <div class="absolute inset-0 bg-slate-800 rounded-full overflow-hidden pointer-events-none">
                             <div id="slider-track" class="h-full bg-gradient-to-r from-synqCyan to-synqEmerald w-[10%] transition-all duration-75"></div>
@@ -476,7 +492,7 @@
                         <div id="slider-thumb" class="absolute top-1/2 -translate-y-1/2 w-6 h-6 bg-white rounded-full shadow-[0_0_15px_rgba(0,240,255,0.8)] pointer-events-none transition-all duration-75 left-[10%] border-2 border-synqCyan"></div>
                     </div>
 
-                    <div class="flex justify-between text-xs text-slate-500 mt-4 font-mono font-bold">
+                    <div class="flex justify-between text-[10px] md:text-xs text-slate-500 mt-4 font-mono font-bold">
                         <span>1M</span>
                         <span>100M</span>
                         <span>250M</span>
@@ -484,18 +500,18 @@
                     </div>
                 </div>
 
-                <div class="grid grid-cols-1 md:grid-cols-2 gap-8 pt-8 border-t border-white/10">
-                    <div class="text-center p-8 rounded-2xl bg-[#2A1010] border border-red-500/20 relative overflow-hidden group">
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-6 md:gap-8 pt-8 border-t border-white/10">
+                    <div class="text-center p-6 md:p-8 rounded-2xl bg-[#2A1010] border border-red-500/20 relative overflow-hidden group">
                         <div class="text-xs text-red-400 mb-3 font-mono font-bold tracking-widest uppercase">Fivetran Cost</div>
-                        <div id="fivetran-cost" class="text-5xl font-bold text-white mb-2">$2,000</div>
-                        <div class="text-xs text-slate-500">Est. based on MAR pricing</div>
+                        <div id="fivetran-cost" class="text-4xl md:text-5xl font-bold text-white mb-2">$2,000</div>
+                        <div class="text-[10px] md:text-xs text-slate-500">Est. based on MAR pricing</div>
                     </div>
 
-                    <div class="text-center p-8 rounded-2xl bg-gradient-to-br from-synqCyan/10 to-[#004d40] border border-synqCyan/30 relative overflow-hidden group">
+                    <div class="text-center p-6 md:p-8 rounded-2xl bg-gradient-to-br from-synqCyan/10 to-[#004d40] border border-synqCyan/30 relative overflow-hidden group">
                         <div class="absolute top-0 right-0 w-32 h-32 bg-synqCyan/20 blur-[50px]"></div>
                         <div class="text-xs text-synqCyan mb-3 font-mono font-bold tracking-widest uppercase">Synq Cost</div>
-                        <div id="synq-cost" class="text-5xl font-bold text-white mb-2 drop-shadow-[0_0_10px_rgba(0,240,255,0.3)]">$5</div>
-                        <div class="text-xs text-synqCyan/70">Cost of 1x t3.micro instance</div>
+                        <div id="synq-cost" class="text-4xl md:text-5xl font-bold text-white mb-2 drop-shadow-[0_0_10px_rgba(0,240,255,0.3)]">$5</div>
+                        <div class="text-[10px] md:text-xs text-synqCyan/70">Cost of 1x t3.micro instance</div>
                     </div>
                 </div>
             </div>
@@ -503,8 +519,8 @@
     </section>
 
     <!-- Footer -->
-    <footer class="border-t border-white/5 bg-[#020202] pt-24 pb-12">
-        <div class="max-w-7xl mx-auto px-6 grid grid-cols-1 md:grid-cols-4 gap-12 mb-20">
+    <footer class="border-t border-white/5 bg-[#020202] pt-16 md:pt-24 pb-12">
+        <div class="max-w-7xl mx-auto px-6 grid grid-cols-1 md:grid-cols-4 gap-8 md:gap-12 mb-12 md:mb-20">
             <div class="col-span-1 md:col-span-2">
                 <div class="flex items-center gap-3 mb-6">
                     <div class="w-8 h-8 bg-synqCyan/10 rounded flex items-center justify-center border border-synqCyan/20">
@@ -517,30 +533,32 @@
                 </p>
             </div>
             
-            <div>
-                <h4 class="text-white font-bold mb-6 text-sm uppercase tracking-wider">Project</h4>
-                <ul class="space-y-4 text-sm text-slate-500 font-medium">
-                    <li><a href="#" class="hover:text-synqCyan transition-colors">Documentation</a></li>
-                    <li><a href="#" class="hover:text-synqCyan transition-colors">GitHub Repo</a></li>
-                    <li><a href="#" class="hover:text-synqCyan transition-colors">Contributing</a></li>
-                    <li><a href="#" class="hover:text-synqCyan transition-colors">Benchmarks</a></li>
-                </ul>
-            </div>
+            <div class="grid grid-cols-2 gap-8 md:col-span-2">
+                <div>
+                    <h4 class="text-white font-bold mb-6 text-sm uppercase tracking-wider">Project</h4>
+                    <ul class="space-y-4 text-sm text-slate-500 font-medium">
+                        <li><a href="#" class="hover:text-synqCyan transition-colors">Documentation</a></li>
+                        <li><a href="#" class="hover:text-synqCyan transition-colors">GitHub Repo</a></li>
+                        <li><a href="#" class="hover:text-synqCyan transition-colors">Contributing</a></li>
+                        <li><a href="#" class="hover:text-synqCyan transition-colors">Benchmarks</a></li>
+                    </ul>
+                </div>
 
-            <div>
-                <h4 class="text-white font-bold mb-6 text-sm uppercase tracking-wider">Connectors</h4>
-                <ul class="space-y-4 text-sm text-slate-500 font-medium">
-                    <li><a href="#" class="hover:text-synqCyan transition-colors">Postgres</a></li>
-                    <li><a href="#" class="hover:text-synqCyan transition-colors">MySQL</a></li>
-                    <li><a href="#" class="hover:text-synqCyan transition-colors">MongoDB</a></li>
-                    <li><a href="#" class="hover:text-synqCyan transition-colors">SQLite</a></li>
-                </ul>
+                <div>
+                    <h4 class="text-white font-bold mb-6 text-sm uppercase tracking-wider">Connectors</h4>
+                    <ul class="space-y-4 text-sm text-slate-500 font-medium">
+                        <li><a href="#" class="hover:text-synqCyan transition-colors">Postgres</a></li>
+                        <li><a href="#" class="hover:text-synqCyan transition-colors">MySQL</a></li>
+                        <li><a href="#" class="hover:text-synqCyan transition-colors">MongoDB</a></li>
+                        <li><a href="#" class="hover:text-synqCyan transition-colors">SQLite</a></li>
+                    </ul>
+                </div>
             </div>
         </div>
         
-        <div class="max-w-7xl mx-auto px-6 pt-8 border-t border-white/5 flex flex-col md:flex-row justify-between items-center text-xs text-slate-600 font-mono">
+        <div class="max-w-7xl mx-auto px-6 pt-8 border-t border-white/5 flex flex-col md:flex-row justify-between items-center text-xs text-slate-600 font-mono gap-4">
             <p>© 2025 Synq Project. MIT License.</p>
-            <div class="flex gap-6 mt-4 md:mt-0">
+            <div class="flex gap-6">
                 <span>Go 1.23+</span>
                 <span>Linux / macOS / Windows</span>
             </div>
@@ -550,6 +568,19 @@
     <!-- Interactive Scripts -->
     <script>
         lucide.createIcons();
+
+        // --- Mobile Menu Toggle ---
+        const initMobileMenu = () => {
+            const btn = document.getElementById('mobile-menu-btn');
+            const menu = document.getElementById('mobile-menu');
+            
+            if(btn && menu) {
+                btn.addEventListener('click', () => {
+                    menu.classList.toggle('hidden');
+                    menu.classList.toggle('flex');
+                });
+            }
+        };
 
         // --- Scroll Reveal Logic ---
         const initScrollReveal = () => {
@@ -568,7 +599,7 @@
         const initHeroScene = () => {
             const container = document.getElementById('canvas-hero');
             const scene = new THREE.Scene();
-            scene.fog = new THREE.FogExp2(0x050505, 0.003); // Slightly denser fog to hide reset
+            scene.fog = new THREE.FogExp2(0x050505, 0.003); 
 
             const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 2000);
             camera.position.z = 100;
@@ -584,13 +615,11 @@
             const positions = new Float32Array(count * 3);
             const colors = new Float32Array(count * 3);
             
-            // Initial distribution
             for(let i=0; i<count * 3; i+=3) {
-                positions[i] = (Math.random() - 0.5) * 800; // x spread
-                positions[i+1] = (Math.random() - 0.5) * 800; // y spread
-                positions[i+2] = Math.random() * 2000 - 1000; // z depth
+                positions[i] = (Math.random() - 0.5) * 800; 
+                positions[i+1] = (Math.random() - 0.5) * 800; 
+                positions[i+2] = Math.random() * 2000 - 1000; 
                 
-                // Color Gradient (Cyan to Emerald)
                 const isCyan = Math.random() > 0.5;
                 colors[i] = isCyan ? 0 : 0;
                 colors[i+1] = isCyan ? 0.94 : 1; 
@@ -611,30 +640,23 @@
             const starField = new THREE.Points(geometry, material);
             scene.add(starField);
 
-            // Animation
             const animate = () => {
                 requestAnimationFrame(animate);
                 
                 const positions = starField.geometry.attributes.position.array;
                 
-                // Move stars towards camera
                 for(let i=2; i<count*3; i+=3) {
-                    positions[i] += 6; // Speed
+                    positions[i] += 6; 
                     
-                    // Seamless Reset Logic:
-                    // If a particle passes the camera (z > 200),
-                    // move it way back (-1500) into the fog.
                     if(positions[i] > 200) {
                         positions[i] = -1500;
-                        
-                        // Re-randomize X and Y slightly for variety
                         positions[i-2] = (Math.random() - 0.5) * 800;
                         positions[i-1] = (Math.random() - 0.5) * 800;
                     }
                 }
                 
                 starField.geometry.attributes.position.needsUpdate = true;
-                starField.rotation.z += 0.0005; // Gentle rotation
+                starField.rotation.z += 0.0005; 
 
                 renderer.render(scene, camera);
             };
@@ -648,7 +670,6 @@
         };
 
         // --- 2. Architecture Diagram (Reactor Core) ---
-        // Visualizes a stable binary core with orbital threads
         const initArchViz = () => {
             const canvas = document.getElementById('archCanvas');
             const ctx = canvas.getContext('2d');
@@ -661,10 +682,9 @@
             window.addEventListener('resize', resize);
             resize();
 
-            const cx = canvas.width / 2;
-            const cy = canvas.height / 2;
+            let cx = canvas.width / 2;
+            let cy = canvas.height / 2;
 
-            // Orbiting Particles (Threads)
             const threads = [];
             const threadCount = 20;
             for(let i=0; i<threadCount; i++) {
@@ -676,19 +696,15 @@
                 });
             }
 
-            // Flow Particles (Data)
             const packets = [];
 
             const loop = () => {
-                // Clear with trail effect
                 ctx.fillStyle = 'rgba(20, 20, 20, 0.2)';
                 ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-                // Update Center Position on Resize
-                const cx = canvas.width / 2;
-                const cy = canvas.height / 2;
+                cx = canvas.width / 2;
+                cy = canvas.height / 2;
                 
-                // 1. Draw Core (Synq Binary)
                 ctx.beginPath();
                 ctx.arc(cx, cy, 30, 0, Math.PI * 2);
                 ctx.fillStyle = '#050505';
@@ -700,7 +716,6 @@
                 ctx.fill();
                 ctx.shadowBlur = 0;
 
-                // Core Pulse
                 const time = Date.now() * 0.002;
                 const pulse = Math.sin(time) * 5;
                 ctx.beginPath();
@@ -708,20 +723,17 @@
                 ctx.fillStyle = 'rgba(0, 240, 255, 0.1)';
                 ctx.fill();
 
-                // Core Label
                 ctx.fillStyle = '#fff';
                 ctx.textAlign = 'center';
                 ctx.font = 'bold 12px monospace';
                 ctx.fillText('BINARY', cx, cy + 4);
 
-                // 2. Draw Orbitals (Threads/Goroutines)
                 threads.forEach(t => {
                     t.angle += t.speed;
                     
                     const x = cx + Math.cos(t.angle) * t.radius;
                     const y = cy + Math.sin(t.angle) * t.radius;
 
-                    // Connector Line
                     ctx.beginPath();
                     ctx.moveTo(cx, cy);
                     ctx.lineTo(x, y);
@@ -729,7 +741,6 @@
                     ctx.lineWidth = 1;
                     ctx.stroke();
 
-                    // Thread Dot
                     ctx.beginPath();
                     ctx.arc(x, y, t.size, 0, Math.PI*2);
                     ctx.fillStyle = '#00F0FF';
@@ -739,7 +750,6 @@
                     ctx.shadowBlur = 0;
                 });
 
-                // 3. Data Packets (Flowing In/Out)
                 if(Math.random() > 0.9) {
                     packets.push({
                         dist: 0,
@@ -766,7 +776,7 @@
             loop();
         };
 
-        // --- 3. Cost Estimator Logic (Enhanced) ---
+        // --- 3. Cost Estimator Logic ---
         const initCalculator = () => {
             const slider = document.getElementById('rows-slider');
             const track = document.getElementById('slider-track');
@@ -779,12 +789,10 @@
                 const rows = parseInt(slider.value);
                 const percent = ((rows - 1) / (500 - 1)) * 100;
                 
-                // Update visuals
                 display.innerText = `${rows}M`;
                 track.style.width = `${percent}%`;
                 thumb.style.left = `${percent}%`;
                 
-                // Cost Logic
                 let fCost = 0;
                 if (rows < 1) fCost = 0; 
                 else fCost = 500 + (rows * 35); 
@@ -799,11 +807,12 @@
             };
 
             slider.addEventListener('input', calculate);
-            calculate(); // Init
+            calculate();
         };
 
         // Init All
         window.onload = () => {
+            initMobileMenu();
             initHeroScene();
             initArchViz();
             initCalculator();
