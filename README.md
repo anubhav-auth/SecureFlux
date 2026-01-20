@@ -2,7 +2,7 @@
 
 **Synq** is a blazing-fast, single-binary database migration tool engineered for zero-downtime workflows. Written in Go, it supports PostgreSQL, MySQL, SQLite, and MongoDB with automatic dependency resolution, resilient failure handling, and zero intermediate disk usage.
 
-> **Latest Performance:** Benchmarked at **192,493 rows/second** (MySQL → PostgreSQL)
+> **Latest Performance:** Benchmarked at **5,88,646 rows/second** (MySQL → PostgreSQL)
 
 ---
 
@@ -601,18 +601,18 @@ Performance metrics for a full migration cycle measuring memory allocation and e
 
 | Source | Destination | Time/Op | Memory/Op | Allocations/Op | Notes |
 |--------|-------------|---------|-----------|----------------|-------|
-| **MySQL** | **Postgres** | **0.83s** | **140.14 MB** | **3,834,633** | **🏆 Fastest** |
-| **Postgres** | **MongoDB** | **1.12s** | **356.37 MB** | **5,868,135** | Memory intensive |
-| **MongoDB** | **Postgres** | **1.21s** | **272.11 MB** | **7,965,791** | High allocations |
-| **MySQL** | **MongoDB** | **1.26s** | **358.65 MB** | **5,724,876** | NoSQL target |
-| **SQLite** | **Postgres** | **1.67s** | **129.65 MB** | **2,971,031** | Lightweight source |
-| **SQLite** | **MongoDB** | **1.62s** | **310.17 MB** | **5,305,351** | Embedded to NoSQL |
-| **Postgres** | **MySQL** | **2.19s** | **219.34 MB** | **3,839,867** | Balanced |
-| **MongoDB** | **MySQL** | **2.21s** | **352.84 MB** | **7,902,835** | NoSQL to SQL |
-| **MongoDB** | **SQLite** | **3.73s** | **269.95 MB** | **7,369,234** | Embedded target |
-| **Postgres** | **SQLite** | **4.09s** | **137.19 MB** | **3,063,285** | SQLite write limits |
-| **SQLite** | **MySQL** | **4.16s** | **195.06 MB** | **2,866,134** | Embedded source |
-| **MySQL** | **SQLite** | **4.89s** | **141.93 MB** | **2,751,549** | SQLite bottleneck |
+| MySQL | Postgres | 0.69s | 161.09 MB | 3,868,727 | 🏆 Fastest |
+| Postgres | MongoDB | 0.92s | 330.27 MB | 5,859,638 | NoSQL target |
+| MySQL | MongoDB | 1.03s | 333.32 MB | 5,716,823 | NoSQL target |
+| MongoDB | Postgres | 1.29s | 242.96 MB | 7,950,448 | High allocations |
+| SQLite | Postgres | 1.51s | 120.13 MB | 2,970,838 | Lightweight source |
+| SQLite | MongoDB | 1.74s | 297.71 MB | 5,305,332 | Embedded source |
+| Postgres | MySQL | 2.01s | 207.07 MB | 3,840,064 | Balanced |
+| MongoDB | MySQL | 2.10s | 333.71 MB | 7,902,814 | High allocations |
+| MongoDB | SQLite | 3.40s | 254.46 MB | 7,369,130 | SQLite bottleneck |
+| MySQL | SQLite | 3.52s | 135.15 MB | 2,751,086 | SQLite bottleneck |
+| Postgres | SQLite | 3.59s | 131.15 MB | 3,063,389 | SQLite bottleneck |
+| SQLite | MySQL | 4.52s | 187.36 MB | 2,866,142 | Embedded source |
 
 ### Throughput Benchmarks
 
@@ -620,18 +620,18 @@ Processing speed measured in rows per second.
 
 | Source | Destination | Time/Op | Throughput | Memory/Op | Allocations/Op |
 |--------|-------------|---------|------------|-----------|----------------|
-| **MySQL** | **Postgres** | **1.05s** | **192,493 rows/sec** ⚡ | **155.44 MB** | **3,852,261** |
-| **Postgres** | **MongoDB** | **1.17s** | **171,640 rows/sec** | **391.57 MB** | **5,915,507** |
-| **MySQL** | **MongoDB** | **1.38s** | **146,227 rows/sec** | **390.05 MB** | **5,758,188** |
-| **MongoDB** | **Postgres** | **1.49s** | **135,226 rows/sec** | **265.46 MB** | **7,958,598** |
-| **SQLite** | **Postgres** | **1.75s** | **115,400 rows/sec** | **131.02 MB** | **2,971,037** |
-| **SQLite** | **MongoDB** | **1.87s** | **107,714 rows/sec** | **305.55 MB** | **5,305,206** |
-| **Postgres** | **MySQL** | **1.88s** | **106,959 rows/sec** | **250.52 MB** | **3,872,865** |
-| **MySQL** | **SQLite** | **4.05s** | **49,736 rows/sec** | **142.16 MB** | **2,751,085** |
-| **Postgres** | **SQLite** | **3.99s** | **50,472 rows/sec** | **139.24 MB** | **3,063,286** |
-| **MongoDB** | **SQLite** | **4.23s** | **47,602 rows/sec** | **269.87 MB** | **7,369,256** |
-| **SQLite** | **MySQL** | **4.50s** | **44,766 rows/sec** | **195.24 MB** | **2,866,120** |
-| **MongoDB** | **MySQL** | **2.46s** | **82,015 rows/sec** | **371.25 MB** | **7,923,141** |
+| MySQL | Postgres | 0.51s | 588,646 rows/sec ⚡ | 150.47 MB | 3,855,663 |
+| MySQL | MongoDB | 0.89s | 337,880 rows/sec | 320.29 MB | 5,699,902 |
+| Postgres | MongoDB | 0.94s | 322,518 rows/sec | 320.25 MB | 5,846,229 |
+| MongoDB | Postgres | 1.30s | 232,233 rows/sec | 257.32 MB | 7,972,908 |
+| MongoDB | MySQL | 1.53s | 197,216 rows/sec | 383.48 MB | 7,953,775 |
+| Postgres | MySQL | 1.55s | 194,954 rows/sec | 243.04 MB | 3,873,332 |
+| SQLite | Postgres | 1.57s | 192,211 rows/sec | 120.25 MB | 2,970,923 |
+| SQLite | MongoDB | 2.01s | 149,787 rows/sec | 295.81 MB | 5,305,264 |
+| MongoDB | SQLite | 2.63s | 114,624 rows/sec | 255.86 MB | 7,369,167 |
+| Postgres | SQLite | 3.65s | 82,592 rows/sec | 130.04 MB | 3,063,160 |
+| MySQL | SQLite | 3.73s | 80,951 rows/sec | 135.70 MB | 2,751,089 |
+| SQLite | MySQL | 4.50s | 67,014 rows/sec | 186.90 MB | 2,866,151 |
 
 ### Performance Tuning
 
