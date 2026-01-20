@@ -833,5 +833,3 @@ export GOMAXPROCS=8
 ```
 
 ---
-
-**Built with ❤️ by the Synq team. Star us on [GitHub](https://github.com/anubhav-auth/synq)!**
