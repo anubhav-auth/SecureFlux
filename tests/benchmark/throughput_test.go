@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"runtime"
 	"runtime/debug"
 	"testing"
 
@@ -21,9 +22,8 @@ func BenchmarkFullMeshThroughput(b *testing.B) {
 	envs := map[string]string{
 		"postgres": "postgres://user:password@localhost:5432/source_db?sslmode=disable",
 		"mysql":    "mysql://user:password@tcp(localhost:3306)/dest_db",
-		// FIX: Disable mmap and limit cache to prevent OOM errors
-		"sqlite":  "sqlite://./test_data/bench_throughput.db?_pragma=mmap_size(0)&_pragma=cache_size(-4000)&_pragma=busy_timeout(5000)",
-		"mongodb": "mongodb://user:password@localhost:27017/test_db?authSource=admin",
+		"sqlite":   "sqlite://./test_data/bench_throughput.db?_pragma=mmap_size(0)&_pragma=cache_size(-4000)&_pragma=busy_timeout(5000)",
+		"mongodb":  "mongodb://user:password@localhost:27017/test_db?authSource=admin",
 	}
 
 	for srcName, srcDSN := range envs {
@@ -43,8 +43,9 @@ func BenchmarkFullMeshThroughput(b *testing.B) {
 				destSeeder := NewStressSeeder(destDSN)
 				destSeeder.SetupSchema(b)
 
-				// Reclaim memory before benchmark
+				// Free memory before starting
 				debug.FreeOSMemory()
+				runtime.GC()
 
 				tempDir := b.TempDir()
 
@@ -61,7 +62,6 @@ func BenchmarkFullMeshThroughput(b *testing.B) {
 					}
 				}
 
-				// Force 1 worker for SQLite to prevent locking errors
 				workers := 8
 				if srcName == "sqlite" || destName == "sqlite" {
 					workers = 1
@@ -73,7 +73,7 @@ func BenchmarkFullMeshThroughput(b *testing.B) {
 					BatchSize:      1000,
 					Workers:        workers,
 					ErrorThreshold: 0.05,
-					DLQPath:        filepath.Join(tempDir, fmt.Sprintf("dlq_%s.jsonl", testName)),
+					DLQPath:        "/dev/null", // Optimization: Don't write DLQ to disk during benchmarks
 					OutputPath:     filepath.Join(tempDir, fmt.Sprintf("report_%s.json", testName)),
 					Mappings:       mappings,
 					AllowInsecure:  true,
@@ -94,6 +94,8 @@ func BenchmarkFullMeshThroughput(b *testing.B) {
 				}
 
 				b.StartTimer()
+				b.ReportAllocs() // Important: Report allocations for the table generator
+
 				for i := 0; i < b.N; i++ {
 					if i > 0 {
 						b.StopTimer()
@@ -106,6 +108,7 @@ func BenchmarkFullMeshThroughput(b *testing.B) {
 				}
 				b.StopTimer()
 
+				// Report throughput
 				totalRows := ExpectedRowVolume() * int64(b.N)
 				b.ReportMetric(float64(totalRows)/b.Elapsed().Seconds(), "rows/sec")
 			})

@@ -44,8 +44,9 @@ func BenchmarkFullMeshMemory(b *testing.B) {
 				destSeeder := NewStressSeeder(destDSN)
 				destSeeder.SetupSchema(b)
 
-				// Force aggressive memory reclamation
+				// Force aggressive memory reclamation before starting
 				debug.FreeOSMemory()
+				runtime.GC()
 
 				tempDir := b.TempDir()
 
@@ -63,18 +64,20 @@ func BenchmarkFullMeshMemory(b *testing.B) {
 				}
 
 				// Force 1 worker for SQLite to prevent locking errors
+				// Using 4 workers for memory tests to balance load; throughput tests use 8.
 				workers := 4
 				if srcName == "sqlite" || destName == "sqlite" {
 					workers = 1
 				}
 
 				cfg := &config.Config{
-					SourceDSN:     srcDSN,
-					DestDSN:       destDSN,
-					BatchSize:     1000,
-					Workers:       workers,
-					AllowInsecure: true,
-					Mappings:      mappings,
+					SourceDSN:      srcDSN,
+					DestDSN:        destDSN,
+					BatchSize:      1000,
+					Workers:        workers,
+					AllowInsecure:  true,
+					ErrorThreshold: 0.05,
+					Mappings:       mappings,
 					Tables: config.TableFilter{
 						Include: []string{
 							"customer_segments",
@@ -90,18 +93,19 @@ func BenchmarkFullMeshMemory(b *testing.B) {
 						Dependency: "topological",
 					},
 					DLQPath:    "/dev/null",
-					OutputPath: filepath.Join(tempDir, "report_mem.json"),
+					OutputPath: filepath.Join(tempDir, fmt.Sprintf("report_mem_%s.json", testName)),
 				}
 
-				runtime.GC()
 				b.ReportAllocs()
 				b.StartTimer()
 
 				for i := 0; i < b.N; i++ {
-					// Clean destination between runs
+					// Clean destination between runs to ensure consistent memory usage per op
 					if i > 0 {
 						b.StopTimer()
 						destSeeder.SetupSchema(b)
+						// Optional: force GC between runs to isolate per-op allocation
+						runtime.GC()
 						b.StartTimer()
 					}
 

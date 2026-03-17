@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"math/rand"
 	"os"
-	"path/filepath" // Added import
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -21,13 +21,20 @@ import (
 	"go.mongodb.org/mongo-driver/mongo/options"
 )
 
-// ScaleFactor 0.01 = ~200,000 Rows Total
+// ScaleFactor 0.01 = ~300,000 Rows Total
 const ScaleFactor = 0.01
 
-// ExpectedRowVolume returns the total rows generated based on the ScaleFactor
+// ExpectedRowVolume returns the exact number of rows generated based on the seeding logic.
+// It accounts for fixed-size tables (audit_logs) and scaled tables separately.
 func ExpectedRowVolume() int64 {
-	baseVolume := int64(20_151_100)
-	return int64(float64(baseVolume) * ScaleFactor)
+	// Fixed rows: customer_segments (100) + shipping_providers (1000) + audit_logs (100,000)
+	fixedRows := int64(100 + 1000 + 100_000)
+	
+	// Scaled rows base sum: products + customers + orders + shipments + order_items
+	// 50k + 1M + 4M + 5M + 10M = 20,050,000
+	scaledRowsBase := int64(20_050_000)
+	
+	return fixedRows + int64(float64(scaledRowsBase)*ScaleFactor)
 }
 
 type StressSeeder struct {
@@ -46,7 +53,7 @@ func NewStressSeeder(dsn string) *StressSeeder {
 }
 
 func (s *StressSeeder) Setup(t testing.TB) {
-	s.prepareSQLite(t) 
+	s.prepareSQLite(t)
 	if s.Scheme == "mongodb" {
 		s.setupMongo(t, true)
 	} else {
@@ -55,7 +62,7 @@ func (s *StressSeeder) Setup(t testing.TB) {
 }
 
 func (s *StressSeeder) SetupSchema(t testing.TB) {
-	s.prepareSQLite(t) 
+	s.prepareSQLite(t)
 	if s.Scheme == "mongodb" {
 		s.setupMongo(t, false)
 	} else {
