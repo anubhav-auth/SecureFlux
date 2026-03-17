@@ -20,12 +20,14 @@ var ErrNoSchema = errors.New("schema is nil or has no fields")
 //
 // Fields are iterated in sorted (alphabetical) order for deterministic output.
 // Primary key columns get `PRIMARY KEY` appended; non-nullable columns get `NOT NULL`.
+// internal/schema/ddl_generator.go
+
 func GenerateCreateTable(s *types.Schema, destSystem string, strategy convert.TypeMappingStrategy) (string, error) {
 	if s == nil || len(s.Fields) == 0 {
 		return "", ErrNoSchema
 	}
 
-	// Sort field names for deterministic output
+	// 1. Sort field names for deterministic output
 	names := make([]string, 0, len(s.Fields))
 	for name := range s.Fields {
 		names = append(names, name)
@@ -34,18 +36,17 @@ func GenerateCreateTable(s *types.Schema, destSystem string, strategy convert.Ty
 
 	srcSystem := s.SourceSystem
 	if srcSystem == "" {
-		// Fallback: pass the raw type through without translation
 		srcSystem = destSystem
 	}
 
 	var cols []string
+	var pkCols []string // ADD THIS: To track composite primary keys
+
 	for _, name := range names {
 		field := s.Fields[name]
 
-		// Translate type from source dialect to destination dialect
 		mappedType, err := strategy.MapType(field.DataType, srcSystem, destSystem)
 		if err != nil {
-			// Best-effort: use the source type as-is
 			mappedType = field.DataType
 		}
 		if mappedType == "" {
@@ -53,19 +54,38 @@ func GenerateCreateTable(s *types.Schema, destSystem string, strategy convert.Ty
 		}
 
 		var colDef strings.Builder
-		colDef.WriteString(fmt.Sprintf("%q %s", name, mappedType))
+        colDef.WriteString(fmt.Sprintf("%q %s", name, mappedType))
 
-		if !field.IsNullable {
-			colDef.WriteString(" NOT NULL")
-		}
-		if field.IsPrimaryKey {
-			colDef.WriteString(" PRIMARY KEY")
-		}
+        if !field.IsNullable {
+            colDef.WriteString(" NOT NULL")
+        }
 
-		cols = append(cols, colDef.String())
-	}
+        // NEW: Add UNIQUE constraint inline
+        if field.IsUnique && !field.IsPrimaryKey {
+            colDef.WriteString(" UNIQUE")
+        }
 
-	ddl := fmt.Sprintf(
+        if field.IsPrimaryKey {
+            pkCols = append(pkCols, fmt.Sprintf("%q", name))
+        }
+
+        cols = append(cols, colDef.String())
+    }
+
+	// ADD THIS BLOCK:
+	// If there are primary keys, add them as a single table-level constraint.
+	// This supports both single keys and composite keys (like in product_tags).
+	// If there are primary keys, add them as a single table-level constraint.
+    if len(pkCols) > 0 {
+        cols = append(cols, fmt.Sprintf("PRIMARY KEY (%s)", strings.Join(pkCols, ", ")))
+    }
+
+    // NEW: Add table-level FOREIGN KEY constraints
+    for _, fk := range s.ForeignKeys {
+        cols = append(cols, fmt.Sprintf("FOREIGN KEY (%q) REFERENCES %q(%q)", fk.FromColumn, fk.To, fk.ToColumn))
+    }
+
+    ddl := fmt.Sprintf(
 		"CREATE TABLE IF NOT EXISTS %q (\n  %s\n)",
 		s.ResourceName,
 		strings.Join(cols, ",\n  "),

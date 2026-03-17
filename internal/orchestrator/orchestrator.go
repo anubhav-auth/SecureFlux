@@ -167,18 +167,26 @@ func Run(ctx context.Context, cfg *config.Config) error {
 		// --- Schema Preparation Phase ---
 		if cfg.AutoCreateSchema && dest.Capabilities().SupportsSchemaCreation {
 			schema, err := src.GetResourceSchema(ctx, resourceName)
-			if err != nil {
-				return fmt.Errorf("failed to get source schema for %s: %w", resourceName, err)
-			}
-			if schema == nil || len(schema.Fields) == 0 {
-				log.Warn().Str("resource", resourceName).Msg("source is schema-less; skipping auto-create")
-			} else {
-				schema.SourceSystem = srcScheme
-				if err := dest.PrepareResource(ctx, resourceName, schema); err != nil {
-					return fmt.Errorf("failed to auto-create schema for %s: %w", resourceName, err)
-				}
-				log.Info().Str("resource", resourceName).Msg("Auto-created destination table")
-			}
+            if err != nil {
+                return fmt.Errorf("failed to get source schema for %s: %w", resourceName, err)
+            }
+            if schema == nil || len(schema.Fields) == 0 {
+                log.Warn().Str("resource", resourceName).Msg("source is schema-less; skipping auto-create")
+            } else {
+                schema.SourceSystem = srcScheme
+                
+                // NEW: Attach matching global dependencies to this schema
+                for _, dep := range dependencies {
+                    if dep.From == resourceName {
+                        schema.ForeignKeys = append(schema.ForeignKeys, dep)
+                    }
+                }
+
+                if err := dest.PrepareResource(ctx, resourceName, schema); err != nil {
+                    return fmt.Errorf("failed to auto-create schema for %s: %w", resourceName, err)
+                }
+                log.Info().Str("resource", resourceName).Msg("Auto-created destination table")
+            }
 		} else {
 			// Default behavior: validate the table already exists
 			if err := dest.ValidateResource(ctx, resourceName, nil); err != nil {

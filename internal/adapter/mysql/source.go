@@ -142,55 +142,63 @@ func (m *MySQLSource) GetResourceSchema(ctx context.Context, resource string) (*
 	defer rows.Close()
 
 	schema := &types.Schema{
-		ResourceName: resource,
-		Fields:       make(map[string]types.FieldType),
-	}
+        ResourceName: resource,
+        Fields:       make(map[string]types.FieldType),
+        SourceSystem: "mysql", // NEW: explicitly set source dialect
+    }
 
-	for rows.Next() {
-		var colName, dataType, isNullable, colKey string
-		if err := rows.Scan(&colName, &dataType, &isNullable, &colKey); err != nil {
-			return nil, err
-		}
-		schema.Fields[colName] = types.FieldType{
-			Name:         colName,
-			DataType:     dataType,
-			IsNullable:   isNullable == "YES",
-			IsPrimaryKey: colKey == "PRI",
-		}
-	}
+    for rows.Next() {
+        var colName, dataType, isNullable, colKey string
+        if err := rows.Scan(&colName, &dataType, &isNullable, &colKey); err != nil {
+            return nil, err
+        }
+        schema.Fields[colName] = types.FieldType{
+            Name:         colName,
+            DataType:     dataType,
+            IsNullable:   isNullable == "YES",
+            IsPrimaryKey: colKey == "PRI",
+            IsUnique:     colKey == "UNI", // NEW: Detect Unique keys
+        }
+    }
 	return schema, nil
 }
 
 func (m *MySQLSource) GetDependencies(ctx context.Context) ([]types.Dependency, error) {
-	query := `
+    query := `
         SELECT 
-            table_name as from_table, 
-            referenced_table_name as to_table 
+            table_name as from_table,
+            column_name as from_column,
+            referenced_table_name as to_table,
+            referenced_column_name as to_column,
+            constraint_name
         FROM 
             information_schema.key_column_usage 
         WHERE 
             table_schema = DATABASE() 
             AND referenced_table_name IS NOT NULL;`
 
-	rows, err := m.db.QueryContext(ctx, query)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get foreign keys: %w", err)
-	}
-	defer rows.Close()
+    rows, err := m.db.QueryContext(ctx, query)
+    if err != nil {
+        return nil, fmt.Errorf("failed to get foreign keys: %w", err)
+    }
+    defer rows.Close()
 
-	var deps []types.Dependency
-	for rows.Next() {
-		var from, to string
-		if err := rows.Scan(&from, &to); err != nil {
-			return nil, err
-		}
-		deps = append(deps, types.Dependency{
-			From: from,
-			To:   to,
-			Type: "foreign_key",
-		})
-	}
-	return deps, nil
+    var deps []types.Dependency
+    for rows.Next() {
+        var from, fromCol, to, toCol, constraintName string
+        if err := rows.Scan(&from, &fromCol, &to, &toCol, &constraintName); err != nil {
+            return nil, err
+        }
+        deps = append(deps, types.Dependency{
+            From:           from,
+            To:             to,
+            Type:           "foreign_key",
+            FromColumn:     fromCol,
+            ToColumn:       toCol,
+            ConstraintName: constraintName,
+        })
+    }
+    return deps, nil
 }
 
 func (m *MySQLSource) StreamBatches(ctx context.Context, resource string, batchSize int) (<-chan types.GenericBatch, error) {

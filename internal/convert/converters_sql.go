@@ -97,8 +97,16 @@ func mapMySQLToPostgres(mysqlType string) (string, error) {
 	if strings.Contains(mysqlType, "BIGINT") {
 		return "BIGINT", nil
 	}
+    // NEW: Handle floating point types to avoid defaulting to TEXT
+	if strings.Contains(mysqlType, "FLOAT") || strings.Contains(mysqlType, "DOUBLE") || strings.Contains(mysqlType, "REAL") {
+		return "DOUBLE PRECISION", nil
+	}
 	if strings.Contains(mysqlType, "CHAR") || strings.Contains(mysqlType, "TEXT") {
 		return "TEXT", nil
+	}
+    // NEW: Handle DATE types explicitly
+	if strings.Contains(mysqlType, "DATE") && !strings.Contains(mysqlType, "TIME") {
+		return "DATE", nil
 	}
 	if strings.Contains(mysqlType, "DATETIME") || strings.Contains(mysqlType, "TIMESTAMP") {
 		return "TIMESTAMP", nil

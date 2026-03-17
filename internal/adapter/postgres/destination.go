@@ -213,11 +213,20 @@ func (s *batchSource) Values() ([]interface{}, error) {
 				}
 			}
 
-			// Text Casting
+			// Text Casting with updated Fallback
 			isText := (targetType == "character varying" || targetType == "text" || targetType == "json" || targetType == "jsonb")
 			if isText {
-				if bVal, ok := val.([]byte); ok {
-					val = string(bVal)
+				switch v := val.(type) {
+				case []byte:
+					val = string(v)
+				case string:
+					// Already correct
+				case nil:
+					val = nil
+				default:
+					// FALLBACK: If the target is text but the value is a number/time, 
+					// convert it to string to satisfy the binary encoder.
+					val = fmt.Sprintf("%v", v)
 				}
 			}
 

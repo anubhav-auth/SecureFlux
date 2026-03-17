@@ -1,0 +1,16 @@
+source: "mysql://user:password@tcp(localhost:3306)/dest_db?parseTime=true&tls=skip-verify"
+
+dest: "postgres://user:password@localhost:5432/source_db"
+
+allow_insecure: false
+
+batch_size: 5000
+workers: 8
+auto_create_schema: true
+
+strategies:
+  dependency: "topological"
+  type_mapping: "auto"
+
+log_level: "info"
+output: "migration_report.json"
