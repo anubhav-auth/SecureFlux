@@ -5,7 +5,7 @@ import (
 	"context"
 	"os"
 	"os/signal" // NEW
-	"syscall"    // NEW
+	"syscall"   // NEW
 
 	"github.com/anubhav-auth/synq/internal/config"
 	"github.com/anubhav-auth/synq/internal/orchestrator"
@@ -85,22 +85,24 @@ func bindFlags(cmd *cobra.Command) {
 	viper.BindPFlag("log_level", cmd.Flags().Lookup("log-level"))
 	viper.BindPFlag("allow_insecure", cmd.Flags().Lookup("allow-insecure"))
 	viper.BindPFlag("strategies.dependency", cmd.Flags().Lookup("strategy"))
+	viper.BindPFlag("auto_create_schema", cmd.Flags().Lookup("auto-create-schema"))
 }
 
 func init() {
 	rootCmd.AddCommand(migrateCmd)
 
 	migrateCmd.Flags().StringVar(&cfgFile, "config", "", "config file (default is ./flux_config.yaml)")
-	
+
 	migrateCmd.Flags().String("source", "", "Source database DSN")
 	migrateCmd.Flags().String("dest", "", "Destination database DSN")
 	migrateCmd.Flags().Int("batch-size", 5000, "Number of rows per batch")
 	migrateCmd.Flags().String("dlq-path", "failures.jsonl", "Path to Dead Letter Queue file")
 	migrateCmd.Flags().Float64("threshold", 0.05, "Error threshold (0.0 - 1.0)")
-	
+
 	migrateCmd.Flags().String("output", "migration_report.json", "Summary report output path")
 	migrateCmd.Flags().Bool("quiet", false, "Suppress progress output")
 	migrateCmd.Flags().String("log-level", "info", "Log level (debug, info, warn, error)")
 	migrateCmd.Flags().Bool("allow-insecure", false, "Allow non-TLS database connections")
 	migrateCmd.Flags().String("strategy", "auto", "Dependency resolution strategy (auto|topological|alphabetical|explicit|none)")
+	migrateCmd.Flags().Bool("auto-create-schema", false, "Automatically create destination tables if they don't exist")
 }

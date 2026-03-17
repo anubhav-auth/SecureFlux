@@ -25,7 +25,7 @@ func Register(s TypeMappingStrategy) {
 func Get(name string) (TypeMappingStrategy, error) {
 	mu.RLock()
 	defer mu.RUnlock()
-	
+
 	if s, ok := registry[name]; ok {
 		return s, nil
 	}

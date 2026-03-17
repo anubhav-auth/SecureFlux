@@ -7,6 +7,8 @@ import (
 	"sync"
 
 	"github.com/anubhav-auth/synq/internal/adapter"
+	schema_pkg "github.com/anubhav-auth/synq/internal/schema"
+	"github.com/anubhav-auth/synq/internal/convert"
 	"github.com/anubhav-auth/synq/internal/types"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -73,7 +75,19 @@ func (p *PostgresDestination) ValidateResource(ctx context.Context, resource str
 }
 
 func (p *PostgresDestination) PrepareResource(ctx context.Context, resource string, schema *types.Schema) error {
-	return nil
+	if schema == nil || len(schema.Fields) == 0 {
+		return nil // schema-less source, skip
+	}
+	strategy, err := convert.Get("auto")
+	if err != nil {
+		return fmt.Errorf("failed to get type mapping strategy: %w", err)
+	}
+	ddl, err := schema_pkg.GenerateCreateTable(schema, "postgres", strategy)
+	if err != nil {
+		return fmt.Errorf("failed to generate DDL for %s: %w", resource, err)
+	}
+	_, err = p.pool.Exec(ctx, ddl)
+	return err
 }
 
 func (p *PostgresDestination) cacheSchema(ctx context.Context, table string) error {
@@ -227,8 +241,9 @@ func (p *PostgresDestination) Commit(ctx context.Context) error { return nil }
 
 func (p *PostgresDestination) Capabilities() adapter.DestinationCapabilities {
 	return adapter.DestinationCapabilities{
-		RequiresSchema:       true,
-		SupportsTransactions: true,
-		SupportsBulkInsert:   true,
+		RequiresSchema:         true,
+		SupportsTransactions:   true,
+		SupportsBulkInsert:     true,
+		SupportsSchemaCreation: true,
 	}
 }

@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"github.com/anubhav-auth/synq/internal/adapter"
+	"github.com/anubhav-auth/synq/internal/convert"
+	schema_pkg "github.com/anubhav-auth/synq/internal/schema"
 	"github.com/anubhav-auth/synq/internal/types"
 	_ "modernc.org/sqlite" // FIXED: Matches your go.mod
 )
@@ -72,7 +74,19 @@ func (d *SQLiteDestination) ValidateResource(ctx context.Context, resource strin
 }
 
 func (d *SQLiteDestination) PrepareResource(ctx context.Context, resource string, schema *types.Schema) error {
-	return nil
+	if schema == nil || len(schema.Fields) == 0 {
+		return nil // schema-less source, skip
+	}
+	strategy, err := convert.Get("auto")
+	if err != nil {
+		return fmt.Errorf("failed to get type mapping strategy: %w", err)
+	}
+	ddl, err := schema_pkg.GenerateCreateTable(schema, "sqlite", strategy)
+	if err != nil {
+		return fmt.Errorf("failed to generate DDL for %s: %w", resource, err)
+	}
+	_, err = d.db.ExecContext(ctx, ddl)
+	return err
 }
 
 // WriteBatch performs Chunked Bulk Inserts for maximum throughput
@@ -161,8 +175,9 @@ func (d *SQLiteDestination) Commit(ctx context.Context) error { return nil }
 
 func (d *SQLiteDestination) Capabilities() adapter.DestinationCapabilities {
 	return adapter.DestinationCapabilities{
-		RequiresSchema:       true,
-		SupportsTransactions: true,
-		SupportsBulkInsert:   true,
+		RequiresSchema:         true,
+		SupportsTransactions:   true,
+		SupportsBulkInsert:     true,
+		SupportsSchemaCreation: true,
 	}
 }

@@ -27,4 +27,5 @@ type Schema struct {
 	ResourceName string
 	Fields       map[string]FieldType
 	Constraints  []string // List of constraint definitions (optional)
+	SourceSystem string   // Source database dialect (e.g., "postgres", "mysql", "sqlite")
 }

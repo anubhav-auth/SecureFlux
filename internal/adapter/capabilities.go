@@ -47,7 +47,7 @@ func (m *CapabilityMatcher) MatchCapabilities(src SourceCapabilities, dest Desti
 	}
 
 	// 2. Schema Check
-	if dest.RequiresSchema && !src.HasSchema {
+	if dest.RequiresSchema && !src.HasSchema && !dest.SupportsSchemaCreation {
 		// Schema-less to Schema-full (e.g., MongoDB -> MySQL) requires explicit mapping or pre-created tables
 		report.Warnings = append(report.Warnings, "Destination requires schema but source is schema-less. Ensure tables exist or mappings are exhaustive.")
 	}

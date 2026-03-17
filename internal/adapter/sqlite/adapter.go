@@ -9,7 +9,7 @@ func init() {
 		HasSchema: true, HasDependencies: true, SupportsCursors: false,
 	}
 	destCaps := adapter.DestinationCapabilities{
-		RequiresSchema: true, SupportsTransactions: true, SupportsBulkInsert: true,
+		RequiresSchema: true, SupportsTransactions: true, SupportsBulkInsert: true, SupportsSchemaCreation: true,
 	}
 
 	adapter.RegisterSource("sqlite", "SQLite", srcCaps, NewSQLiteSourceFactory)

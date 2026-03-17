@@ -9,6 +9,8 @@ import (
 	"strings"
 
 	"github.com/anubhav-auth/synq/internal/adapter"
+	"github.com/anubhav-auth/synq/internal/convert"
+	schema_pkg "github.com/anubhav-auth/synq/internal/schema"
 	"github.com/anubhav-auth/synq/internal/types"
 	_ "github.com/go-sql-driver/mysql"
 )
@@ -104,7 +106,19 @@ func (m *MySQLDestination) ValidateResource(ctx context.Context, resource string
 }
 
 func (m *MySQLDestination) PrepareResource(ctx context.Context, resource string, schema *types.Schema) error {
-	return nil
+	if schema == nil || len(schema.Fields) == 0 {
+		return nil // schema-less source, skip
+	}
+	strategy, err := convert.Get("auto")
+	if err != nil {
+		return fmt.Errorf("failed to get type mapping strategy: %w", err)
+	}
+	ddl, err := schema_pkg.GenerateCreateTable(schema, "mysql", strategy)
+	if err != nil {
+		return fmt.Errorf("failed to generate DDL for %s: %w", resource, err)
+	}
+	_, err = m.db.ExecContext(ctx, ddl)
+	return err
 }
 
 // WriteBatch performs Chunked Bulk Inserts
@@ -219,7 +233,7 @@ func (m *MySQLDestination) Capabilities() adapter.DestinationCapabilities {
 		SupportsTransactions:   true,
 		SupportsBulkInsert:     true,
 		SupportsUpsert:         false,
-		SupportsSchemaCreation: false,
+		SupportsSchemaCreation: true,
 		SupportsIdempotent:     false,
 	}
 }

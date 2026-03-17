@@ -49,18 +49,21 @@ type Config struct {
 	ErrorThreshold float64        `mapstructure:"error_threshold"`
 	DLQPath        string         `mapstructure:"dlq_path"`
 	Mappings       []TableMapping `mapstructure:"mappings"`
-	
-	OutputPath string `mapstructure:"output"`
-	Quiet      bool   `mapstructure:"quiet"`
-	LogLevel   string `mapstructure:"log_level"`
-    AllowInsecure bool `mapstructure:"allow_insecure"`
-	
+
+	OutputPath    string `mapstructure:"output"`
+	Quiet         bool   `mapstructure:"quiet"`
+	LogLevel      string `mapstructure:"log_level"`
+	AllowInsecure bool   `mapstructure:"allow_insecure"`
+
 	Tables TableFilter `mapstructure:"tables"`
 
-    // v2 Configuration
-    Strategies    StrategiesConfig `mapstructure:"strategies"`
-    ResourceOrder []string         `mapstructure:"resource_order"`
-    TypeOverrides []TypeOverride   `mapstructure:"type_overrides"`
+	// v2 Configuration
+	Strategies    StrategiesConfig `mapstructure:"strategies"`
+	ResourceOrder []string         `mapstructure:"resource_order"`
+	TypeOverrides []TypeOverride   `mapstructure:"type_overrides"`
+
+	// Schema management
+	AutoCreateSchema bool `mapstructure:"auto_create_schema"`
 }
 
 func LoadConfig(cfgFile string) (*Config, error) {
@@ -71,11 +74,11 @@ func LoadConfig(cfgFile string) (*Config, error) {
 	viper.SetDefault("output", "migration_report.json")
 	viper.SetDefault("quiet", false)
 	viper.SetDefault("log_level", "info")
-    viper.SetDefault("allow_insecure", false)
-    
-    // v2 Defaults
-    viper.SetDefault("strategies.dependency", "auto")
-    viper.SetDefault("strategies.type_mapping", "auto")
+	viper.SetDefault("allow_insecure", false)
+
+	// v2 Defaults
+	viper.SetDefault("strategies.dependency", "auto")
+	viper.SetDefault("strategies.type_mapping", "auto")
 
 	if cfgFile != "" {
 		viper.SetConfigFile(cfgFile)
@@ -86,7 +89,7 @@ func LoadConfig(cfgFile string) (*Config, error) {
 		viper.AddConfigPath(".")
 		viper.SetConfigName("flux_config")
 		viper.SetConfigType("yaml")
-		_ = viper.ReadInConfig() 
+		_ = viper.ReadInConfig()
 	}
 
 	viper.SetEnvPrefix("SYNQ")

@@ -21,7 +21,7 @@ func init() {
 		SupportsTransactions:   true,
 		SupportsBulkInsert:     true,
 		SupportsUpsert:         true,
-		SupportsSchemaCreation: false,
+		SupportsSchemaCreation: true,
 		SupportsIdempotent:     true,
 	}
 
