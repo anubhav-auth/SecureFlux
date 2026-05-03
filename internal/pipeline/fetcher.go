@@ -10,24 +10,28 @@ import (
 )
 
 type Fetcher struct {
-	source    adapter.SourceAdapter
+	source     adapter.SourceAdapter
 	// OPTIMIZATION: Removed local batchPool (Source uses Global Pool internally)
-	batchSize int
+	batchSize  int
+	bufferSize int
 }
 
-// Updated Signature: Removed batchPool argument
-func NewFetcher(source adapter.SourceAdapter, batchSize int) *Fetcher {
+// Updated Signature: Added bufferSize argument
+func NewFetcher(source adapter.SourceAdapter, batchSize int, bufferSize int) *Fetcher {
+	if bufferSize < 1 {
+		bufferSize = 10 // Fallback
+	}
 	return &Fetcher{
-		source:    source,
-		batchSize: batchSize,
+		source:     source,
+		batchSize:  batchSize,
+		bufferSize: bufferSize,
 	}
 }
 
 func (f *Fetcher) Start(ctx context.Context, resource string) <-chan *types.GenericBatch {
 	// OPTIMIZATION: Use a buffered channel (Prefetching).
-	// Size 10 allows the source to read ahead up to 10 batches while
-	// the pipeline is busy processing/writing. This smooths out IO latency spikes.
-	out := make(chan *types.GenericBatch, 10)
+	// Tuning channel buffers based on workers and batch_size hides IO latency.
+	out := make(chan *types.GenericBatch, f.bufferSize)
 
 	go func() {
 		defer close(out)
@@ -41,15 +45,9 @@ func (f *Fetcher) Start(ctx context.Context, resource string) <-chan *types.Gene
 			return
 		}
 
-		for batchVal := range stream {
-			// The adapter returns a value (GenericBatch).
-			// We get a pointer to pass through the pipeline.
-			// Note: The internal slices in batchVal are already allocated from the Global Pool by the Source.
-			batchPtr := new(types.GenericBatch)
-			*batchPtr = batchVal
-
+		for batch := range stream {
 			select {
-			case out <- batchPtr:
+			case out <- batch:
 			case <-ctx.Done():
 				return
 			}
