@@ -64,6 +64,9 @@ type Config struct {
 
 	// Schema management
 	AutoCreateSchema bool `mapstructure:"auto_create_schema"`
+
+	// State Management
+	CheckpointPath string `mapstructure:"checkpoint_path"`
 }
 
 func LoadConfig(cfgFile string) (*Config, error) {
@@ -72,6 +75,7 @@ func LoadConfig(cfgFile string) (*Config, error) {
 	viper.SetDefault("error_threshold", 0.0)
 	viper.SetDefault("dlq_path", "failures.jsonl")
 	viper.SetDefault("output", "migration_report.json")
+	viper.SetDefault("checkpoint_path", ".synq_state.json")
 	viper.SetDefault("quiet", false)
 	viper.SetDefault("log_level", "info")
 	viper.SetDefault("allow_insecure", false)
