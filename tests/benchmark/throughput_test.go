@@ -86,6 +86,7 @@ func BenchmarkFullMeshThroughput(b *testing.B) {
 							"orders",
 							"shipments",
 							"order_items",
+							"audit_logs",
 						},
 					},
 					Strategies: config.StrategiesConfig{
@@ -107,6 +108,9 @@ func BenchmarkFullMeshThroughput(b *testing.B) {
 					assert.NoError(b, err)
 				}
 				b.StopTimer()
+
+				// NEW: Validation Step
+				destSeeder.ValidateDataIntegrity(b)
 
 				// Report throughput
 				totalRows := ExpectedRowVolume() * int64(b.N)
