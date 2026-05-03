@@ -148,14 +148,39 @@ func (s *SQLiteSource) GetDependencies(ctx context.Context) ([]types.Dependency,
 	return deps, nil
 }
 
-func (s *SQLiteSource) StreamBatches(ctx context.Context, resource string, batchSize int) (<-chan *types.GenericBatch, error) {
+func (s *SQLiteSource) StreamBatches(ctx context.Context, resource string, batchSize int, lastPK interface{}) (<-chan *types.GenericBatch, error) {
 	out := make(chan *types.GenericBatch, 1)
+
+	// Determine PK column for resuming
+	schema, _ := s.GetResourceSchema(ctx, resource)
+	pkCol := ""
+	if schema != nil {
+		for _, f := range schema.Fields {
+			if f.IsPrimaryKey {
+				pkCol = f.Name
+				break
+			}
+		}
+	}
 
 	go func() {
 		defer close(out)
 
-		query := fmt.Sprintf("SELECT * FROM \"%s\"", resource)
-		rows, err := s.db.QueryContext(ctx, query)
+		var query string
+		var args []interface{}
+
+		if lastPK != nil && pkCol != "" {
+			// RESUME LOGIC: Keyset pagination
+			query = fmt.Sprintf("SELECT * FROM \"%s\" WHERE \"%s\" > ? ORDER BY \"%s\" ASC", resource, pkCol, pkCol)
+			args = append(args, lastPK)
+		} else {
+			query = fmt.Sprintf("SELECT * FROM \"%s\"", resource)
+			if pkCol != "" {
+				query += fmt.Sprintf(" ORDER BY \"%s\" ASC", pkCol)
+			}
+		}
+
+		rows, err := s.db.QueryContext(ctx, query, args...)
 		if err != nil {
 			log.Error().Err(err).Msg("failed to query table")
 			return
@@ -193,7 +218,14 @@ func (s *SQLiteSource) StreamBatches(ctx context.Context, resource string, batch
 				data[col] = val
 			}
 
+			// IDENTIFIER: Use the PK value as the record ID
+			var recordID interface{}
+			if pkCol != "" {
+				recordID = data[pkCol]
+			}
+
 			batch.Records = append(batch.Records, types.GenericRecord{
+				ID:       recordID,
 				Resource: resource,
 				Data:     data,
 				Metadata: types.RecordMeta{SourceTimestamp: time.Now()},
