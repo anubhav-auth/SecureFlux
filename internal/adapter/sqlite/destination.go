@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/anubhav-auth/synq/internal/adapter"
 	"github.com/anubhav-auth/synq/internal/convert"
@@ -15,13 +16,17 @@ import (
 )
 
 type SQLiteDestination struct {
-	db *sql.DB
+	db       *sql.DB
+	colCache map[string][]string // Cache for sorted columns
+	cacheMu  sync.RWMutex        // Mutex for colCache
 }
 
 var _ adapter.DestinationAdapter = (*SQLiteDestination)(nil)
 
 func NewSQLiteDestinationFactory(cfg adapter.AdapterConfig) (adapter.DestinationAdapter, error) {
-	dest := &SQLiteDestination{}
+	dest := &SQLiteDestination{
+		colCache: make(map[string][]string),
+	}
 	if err := dest.Connect(context.Background(), cfg); err != nil {
 		return nil, err
 	}
@@ -152,23 +157,31 @@ func (d *SQLiteDestination) WriteBatch(ctx context.Context, batch types.GenericB
 		return &adapter.WriteResult{}, nil
 	}
 
+	// 1. Prepare Columns (Deterministic Order - Cached)
+	d.cacheMu.RLock()
+	cols, exists := d.colCache[batch.Resource]
+	d.cacheMu.RUnlock()
+
+	if !exists {
+		firstData := batch.Records[0].Data
+		cols = make([]string, 0, len(firstData))
+		for k := range firstData {
+			cols = append(cols, k)
+		}
+		sort.Strings(cols)
+
+		d.cacheMu.Lock()
+		d.colCache[batch.Resource] = cols
+		d.cacheMu.Unlock()
+	}
+
 	tx, err := d.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
 
-	// 1. Prepare Columns (Deterministic Order)
-	first := batch.Records[0].Data
-	cols := make([]string, 0, len(first))
-	for k := range first {
-		cols = append(cols, k)
-	}
-	sort.Strings(cols)
-
 	// 2. Calculate Chunk Size
-	// SQLite has a limit on variables per statement (often 32766 or 999 depending on version/build).
-	// We use a safe conservative limit to split the batch into multiple INSERT statements.
 	const maxParams = 30000
 	numCols := len(cols)
 	if numCols == 0 {
@@ -180,9 +193,18 @@ func (d *SQLiteDestination) WriteBatch(ctx context.Context, batch types.GenericB
 		chunkSize = 1
 	}
 
+	// 3. Pre-calculate row placeholder: (?, ?, ?)
+	rowPlaceholder := "(" + strings.Repeat("?,", numCols-1) + "?)"
+	
+	// 4. Pre-calculate query prefix
+	queryPrefix := fmt.Sprintf("INSERT INTO \"%s\" (%s) VALUES ",
+		batch.Resource,
+		strings.Join(cols, ", "),
+	)
+
 	rowsWritten := int64(0)
 
-	// 3. Process in Chunks
+	// 5. Process in Chunks
 	for i := 0; i < len(batch.Records); i += chunkSize {
 		end := i + chunkSize
 		if end > len(batch.Records) {
@@ -190,28 +212,23 @@ func (d *SQLiteDestination) WriteBatch(ctx context.Context, batch types.GenericB
 		}
 		chunk := batch.Records[i:end]
 
-		// Build Placeholders: (?,?,?), (?,?,?)
-		rowPlaceholder := "(" + strings.Repeat("?,", numCols-1) + "?)"
-		valPlaceholders := make([]string, len(chunk))
-		for j := range valPlaceholders {
-			valPlaceholders[j] = rowPlaceholder
-		}
+		var queryBuilder strings.Builder
+		estSize := len(queryPrefix) + (len(chunk) * (len(rowPlaceholder) + 2))
+		queryBuilder.Grow(estSize)
+		queryBuilder.WriteString(queryPrefix)
 
-		// Flatten Args
 		args := make([]interface{}, 0, len(chunk)*numCols)
-		for _, rec := range chunk {
+		for k, rec := range chunk {
+			if k > 0 {
+				queryBuilder.WriteString(", ")
+			}
+			queryBuilder.WriteString(rowPlaceholder)
 			for _, col := range cols {
 				args = append(args, adapter.SanitizeValue(rec.Data[col]))
 			}
 		}
 
-		query := fmt.Sprintf("INSERT INTO \"%s\" (%s) VALUES %s",
-			batch.Resource,
-			strings.Join(cols, ", "),
-			strings.Join(valPlaceholders, ", "),
-		)
-
-		if _, err := tx.ExecContext(ctx, query, args...); err != nil {
+		if _, err := tx.ExecContext(ctx, queryBuilder.String(), args...); err != nil {
 			return &adapter.WriteResult{
 				RowsWritten: rowsWritten,
 				RowsFailed:  int64(len(batch.Records)) - rowsWritten,
