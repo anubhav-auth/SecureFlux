@@ -49,3 +49,4 @@ mysql-data/
 *.txt
 
 *.md
+*.tmpl

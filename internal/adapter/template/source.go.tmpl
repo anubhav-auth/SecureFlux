@@ -46,8 +46,8 @@ func (s *{{.Name}}Source) GetDependencies(ctx context.Context) ([]types.Dependen
 	return nil, nil
 }
 
-func (s *{{.Name}}Source) StreamBatches(ctx context.Context, resource string, batchSize int) (<-chan types.GenericBatch, error) {
-	out := make(chan types.GenericBatch)
+func (s *{{.Name}}Source) StreamBatches(ctx context.Context, resource string, batchSize int) (<-chan *types.GenericBatch, error) {
+	out := make(chan *types.GenericBatch)
 	go func() {
 		defer close(out)
 		// TODO: Implement data streaming logic here
