@@ -231,6 +231,29 @@ func (m *MySQLDestination) WriteBatch(ctx context.Context, batch types.GenericBa
 	if chunkSize < 1 { chunkSize = 1 }
 	if chunkSize > 2000 { chunkSize = 2000 } // Cap at 2000 rows per insert for diminishing returns
 
+	// 3. Pre-calculate row placeholder: (?, ?, ?)
+	placeholders := make([]string, len(cols))
+	for j := range placeholders {
+		placeholders[j] = "?"
+	}
+	rowPlaceholder := "(" + strings.Join(placeholders, ", ") + ")"
+
+	// 4. Pre-calculate query prefix: INSERT INTO `table` (`col1`, `col2`) VALUES 
+	var prefixBuilder strings.Builder
+	prefixBuilder.WriteString("INSERT INTO `")
+	prefixBuilder.WriteString(batch.Resource)
+	prefixBuilder.WriteString("` (")
+	for k, col := range cols {
+		if k > 0 {
+			prefixBuilder.WriteString(", ")
+		}
+		prefixBuilder.WriteString("`")
+		prefixBuilder.WriteString(col)
+		prefixBuilder.WriteString("`")
+	}
+	prefixBuilder.WriteString(") VALUES ")
+	queryPrefix := prefixBuilder.String()
+
 	rowsWritten := int64(0)
 
 	for i := 0; i < len(batch.Records); i += chunkSize {
@@ -240,27 +263,11 @@ func (m *MySQLDestination) WriteBatch(ctx context.Context, batch types.GenericBa
 		}
 		chunk := batch.Records[i:end]
 
-		placeholders := make([]string, len(cols))
-		for j := range placeholders {
-			placeholders[j] = "?"
-		}
-		rowPlaceholder := "(" + strings.Join(placeholders, ", ") + ")"
-
 		var queryBuilder strings.Builder
-		// Pre-allocate builder size
-		estSize := 50 + (len(chunk) * (len(rowPlaceholder) + 2))
+		// Pre-allocate builder size: prefix + (rowPlaceholder + ", ") * numRows
+		estSize := len(queryPrefix) + (len(chunk) * (len(rowPlaceholder) + 2))
 		queryBuilder.Grow(estSize)
-
-		queryBuilder.WriteString("INSERT INTO `")
-		queryBuilder.WriteString(batch.Resource)
-		queryBuilder.WriteString("` (")
-		for k, col := range cols {
-			if k > 0 {
-				queryBuilder.WriteString(", ")
-			}
-			queryBuilder.WriteString("`" + col + "`")
-		}
-		queryBuilder.WriteString(") VALUES ")
+		queryBuilder.WriteString(queryPrefix)
 
 		args := make([]interface{}, 0, len(chunk)*len(cols))
 
