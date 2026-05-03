@@ -9,9 +9,19 @@ import (
 	"github.com/anubhav-auth/synq/internal/types"
 )
 
+type transformTask struct {
+	batch      *types.GenericBatch
+	resultChan chan<- *types.GenericBatch
+	wg         *sync.WaitGroup
+}
+
 type Transformer struct {
 	mappings map[string][]config.Transformation
 	workers  int
+	taskChan chan transformTask
+	ctx      context.Context
+	cancel   context.CancelFunc
+	wg       sync.WaitGroup
 }
 
 func NewTransformer(mappings []config.TableMapping, workers int) *Transformer {
@@ -24,41 +34,97 @@ func NewTransformer(mappings []config.TableMapping, workers int) *Transformer {
 		workers = 1
 	}
 
-	return &Transformer{
+	ctx, cancel := context.WithCancel(context.Background())
+	t := &Transformer{
 		mappings: rules,
 		workers:  workers,
+		taskChan: make(chan transformTask, workers*10), // Larger buffer
+		ctx:      ctx,
+		cancel:   cancel,
 	}
+
+	// Start workers immediately
+	for i := 0; i < workers; i++ {
+		t.wg.Add(1)
+		go t.worker()
+	}
+
+	return t
+}
+
+// Stop shuts down the global worker pool and waits for workers to finish
+func (t *Transformer) Stop() {
+	t.cancel()
+	close(t.taskChan)
+	t.wg.Wait()
 }
 
 func (t *Transformer) Start(ctx context.Context, input <-chan *types.GenericBatch) <-chan *types.GenericBatch {
-	out := make(chan *types.GenericBatch)
-	var wg sync.WaitGroup
-
-	for i := 0; i < t.workers; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for batch := range input {
-				// Apply transformations if rules exist for this resource
-				if rules, ok := t.mappings[batch.Resource]; ok {
-					t.applyTransformations(batch, rules)
-				}
-
-				select {
-				case out <- batch:
-				case <-ctx.Done():
-					return
-				}
-			}
-		}()
+	// FIX #6: Buffer the output channel to decouple transformer throughput from loader consumption.
+	// Without this, transform workers block on send until the loader reads, wasting parallelism.
+	bufSize := t.workers * 2
+	if bufSize < 4 {
+		bufSize = 4
 	}
+	out := make(chan *types.GenericBatch, bufSize)
+	var resourceWg sync.WaitGroup
 
 	go func() {
-		wg.Wait()
-		close(out)
+		defer func() {
+			resourceWg.Wait() // Wait for all tasks of this resource to finish
+			close(out)
+		}()
+
+		for {
+			select {
+			case batch, ok := <-input:
+				if !ok {
+					return
+				}
+				resourceWg.Add(1)
+				select {
+				case t.taskChan <- transformTask{batch: batch, resultChan: out, wg: &resourceWg}:
+				case <-ctx.Done():
+					resourceWg.Done()
+					return
+				case <-t.ctx.Done():
+					resourceWg.Done()
+					return
+				}
+			case <-ctx.Done():
+				return
+			case <-t.ctx.Done():
+				return
+			}
+		}
 	}()
 
 	return out
+}
+
+func (t *Transformer) worker() {
+	defer t.wg.Done()
+	for {
+		select {
+		case task, ok := <-t.taskChan:
+			if !ok {
+				return
+			}
+			// Apply transformations if rules exist for this resource
+			if rules, ok := t.mappings[task.batch.Resource]; ok {
+				t.applyTransformations(task.batch, rules)
+			}
+
+			select {
+			case task.resultChan <- task.batch:
+			case <-t.ctx.Done():
+				// If global context is done, result can be dropped
+			}
+			task.wg.Done()
+		case <-t.ctx.Done():
+			return
+		}
+	}
 }
 
 func (t *Transformer) applyTransformations(batch *types.GenericBatch, rules []config.Transformation) {
