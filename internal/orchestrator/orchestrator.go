@@ -154,9 +154,11 @@ func Run(ctx context.Context, cfg *config.Config) error {
 	}
 
 	// --- Execution ---
-	// OPTIMIZATION: Removed local BatchPool (types.NewBatchPool()).
-	// We now rely on the Global Batch Pool managed by the 'types' package and used by adapters.
-	// This prevents memory leaks where Source allocates from one pool and Loader returns to another.
+	// OPTIMIZATION: Initialize Global Batch Pool with configured batch size
+	types.InitGlobalBatchPool(cfg.BatchSize)
+
+	// CONCURRENCY CONTROL: Global write semaphore prevents connection explosion (Issue #1)
+	writeSem := make(chan struct{}, cfg.Workers)
 	
 	transformer := pipeline.NewTransformer(cfg.Mappings, cfg.Workers)
 
@@ -166,26 +168,53 @@ func Run(ctx context.Context, cfg *config.Config) error {
 
 		// --- Schema Preparation Phase ---
 		if cfg.AutoCreateSchema && dest.Capabilities().SupportsSchemaCreation {
-			schema, err := src.GetResourceSchema(ctx, resourceName)
+			srcSchema, err := src.GetResourceSchema(ctx, resourceName)
             if err != nil {
                 return fmt.Errorf("failed to get source schema for %s: %w", resourceName, err)
             }
-            if schema == nil || len(schema.Fields) == 0 {
+            if srcSchema == nil || len(srcSchema.Fields) == 0 {
                 log.Warn().Str("resource", resourceName).Msg("source is schema-less; skipping auto-create")
             } else {
-                schema.SourceSystem = srcScheme
+                srcSchema.SourceSystem = srcScheme
                 
                 // NEW: Attach matching global dependencies to this schema
                 for _, dep := range dependencies {
                     if dep.From == resourceName {
-                        schema.ForeignKeys = append(schema.ForeignKeys, dep)
+                        srcSchema.ForeignKeys = append(srcSchema.ForeignKeys, dep)
                     }
                 }
 
-                if err := dest.PrepareResource(ctx, resourceName, schema); err != nil {
-                    return fmt.Errorf("failed to auto-create schema for %s: %w", resourceName, err)
+                // Check if destination already exists and handle drift
+                destSchema, err := dest.GetResourceSchema(ctx, resourceName)
+                if err == nil && destSchema != nil && len(destSchema.Fields) > 0 {
+                    // Table exists, check for drift
+                    var missingFields []types.FieldType
+                    for name, field := range srcSchema.Fields {
+                        if _, exists := destSchema.Fields[name]; !exists {
+                            missingFields = append(missingFields, field)
+                        }
+                    }
+
+                    if len(missingFields) > 0 {
+                        log.Info().Str("resource", resourceName).Int("count", len(missingFields)).Msg("Detected schema drift, applying ALTERS")
+                        driftSchema := &types.Schema{
+                            ResourceName: resourceName,
+                            Fields:       make(map[string]types.FieldType),
+                        }
+                        for _, f := range missingFields {
+                            driftSchema.Fields[f.Name] = f
+                        }
+                        if err := dest.AlterResource(ctx, resourceName, driftSchema); err != nil {
+                            return fmt.Errorf("failed to apply schema drift changes for %s: %w", resourceName, err)
+                        }
+                    }
+                } else {
+                    // Table does not exist, create it
+                    if err := dest.PrepareResource(ctx, resourceName, srcSchema); err != nil {
+                        return fmt.Errorf("failed to auto-create schema for %s: %w", resourceName, err)
+                    }
+                    log.Info().Str("resource", resourceName).Msg("Auto-created destination table")
                 }
-                log.Info().Str("resource", resourceName).Msg("Auto-created destination table")
             }
 		} else {
 			// Default behavior: validate the table already exists
@@ -194,9 +223,10 @@ func Run(ctx context.Context, cfg *config.Config) error {
 			}
 		}
 
-		// OPTIMIZATION: Pass nil for batchPool. Fetcher/Loader will use the Global Pool.
-		fetcher := pipeline.NewFetcher(src, cfg.BatchSize)
-		loader := pipeline.NewLoader(dest, dlqWriter, cfg.ErrorThreshold, cfg.Workers)
+		// OPTIMIZATION: Buffer size scaled by workers to hide latency (Issue #8)
+		fetchBuffer := cfg.Workers * 2
+		fetcher := pipeline.NewFetcher(src, cfg.BatchSize, fetchBuffer)
+		loader := pipeline.NewLoader(dest, dlqWriter, cfg.ErrorThreshold, cfg.Workers, writeSem)
 
 		dataChan := fetcher.Start(ctx, resourceName)
 		transformChan := transformer.Start(ctx, dataChan)
