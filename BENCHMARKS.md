@@ -1,6 +1,6 @@
 # Synq Performance Benchmarks
 
-> Generated on May 3, 2026 (Post V2 Optimizations)
+> Generated on 2026-05-03
 
 ## Memory Benchmarks
 
@@ -8,28 +8,34 @@ Performance metrics for a full migration cycle measuring memory allocation and e
 
 | Source | Destination | Time/Op | Memory/Op | Allocations/Op | Notes |
 |--------|-------------|---------|-----------|----------------|-------|
-| MySQL | Postgres | 0.96s | 172.66 MB | 4,909,223 | 🏆 Most optimized |
-| MySQL | MongoDB | 1.15s | 535.55 MB | 8,435,819 | Balanced throughput |
-| Postgres | MongoDB | 1.31s | 507.43 MB | 8,345,407 | Optimized BSON |
-| MongoDB | Postgres | 1.62s | 358.33 MB | 10,211,432 | High allocations |
-| SQLite | Postgres | 2.11s | 135.12 MB | 4,112,031 | Keyset pagination |
-| MongoDB | MySQL | 2.60s | 502.68 MB | 10,708,783 | NoSQL to SQL |
-| MySQL | SQLite | 4.14s | 163.53 MB | 3,810,447 | SQLite write speed |
-| Postgres | SQLite | 4.22s | 152.63 MB | 3,922,879 | SQLite write speed |
-| MongoDB | SQLite | 4.84s | 341.11 MB | 10,028,072 | Complex conversion |
+| MySQL | Postgres | 1.12s | 150.05 MB | 4,599,695 | 🏆 Fastest |
+| MySQL | MongoDB | 1.28s | 427.39 MB | 8,023,478 | NoSQL target |
+| Postgres | MongoDB | 1.44s | 470.07 MB | 8,046,491 | NoSQL target |
+| MongoDB | Postgres | 1.97s | 308.42 MB | 10,316,868 | High allocations |
+| SQLite | Postgres | 2.34s | 147.96 MB | 3,548,627 | Lightweight source |
+| SQLite | MongoDB | 2.62s | 387.05 MB | 7,390,540 | Embedded source |
+| Postgres | MySQL | 2.82s | 339.79 MB | 4,622,353 | Balanced |
+| MongoDB | MySQL | 3.36s | 455.85 MB | 10,390,066 | Memory intensive |
+| MySQL | SQLite | 4.26s | 165.72 MB | 3,537,002 | SQLite bottleneck |
+| Postgres | SQLite | 4.43s | 153.73 MB | 3,639,445 | SQLite bottleneck |
+| MongoDB | SQLite | 4.55s | 328.57 MB | 9,743,718 | SQLite bottleneck |
+| SQLite | MySQL | 5.75s | 223.18 MB | 3,487,385 | Embedded source |
 
 ## Throughput Benchmarks
 
 Processing speed measured in rows per second.
 
-| Source | Destination | Throughput | Baseline (v0.5) | Improvement |
-|--------|-------------|------------|-----------------|-------------|
-| **MySQL** | **Postgres** | **311,234 rows/sec** ⚡ | 192,493 | **+61%** |
-| **MySQL** | **MongoDB** | **260,376 rows/sec** | 146,227 | **+78%** |
-| **Postgres** | **MongoDB** | **229,786 rows/sec** | 171,640 | **+34%** |
-| **Postgres** | **MySQL** | **139,608 rows/sec** | 106,959 | **+30%** |
-| **MongoDB** | **Postgres** | **131,881 rows/sec** | 135,226 | - |
-| **MongoDB** | **MySQL** | **115,715 rows/sec** | 82,015 | **+41%** |
-| **MySQL** | **SQLite** | **72,834 rows/sec** | 49,736 | **+46%** |
-| **Postgres** | **SQLite** | **71,414 rows/sec** | 50,472 | **+41%** |
-| **MongoDB** | **SQLite** | **62,246 rows/sec** | 47,602 | **+30%** |
+| Source | Destination | Time/Op | Throughput | Memory/Op | Allocations/Op |
+|--------|-------------|---------|------------|-----------|----------------|
+| MySQL | MongoDB | 1.24s | 242,330 rows/sec ⚡ | 488.70 MB | 8,104,766 |
+| Postgres | MongoDB | 1.40s | 214,752 rows/sec | 491.37 MB | 8,057,269 |
+| MySQL | Postgres | 1.42s | 212,123 rows/sec | 149.73 MB | 4,598,320 |
+| MongoDB | Postgres | 2.12s | 142,022 rows/sec | 315.16 MB | 10,326,367 |
+| Postgres | MySQL | 2.22s | 135,937 rows/sec | 365.66 MB | 4,651,983 |
+| SQLite | Postgres | 2.42s | 124,487 rows/sec | 148.50 MB | 3,547,587 |
+| SQLite | MongoDB | 2.55s | 118,381 rows/sec | 387.00 MB | 7,389,593 |
+| MongoDB | MySQL | 2.93s | 102,878 rows/sec | 475.12 MB | 10,408,783 |
+| Postgres | SQLite | 4.06s | 74,240 rows/sec | 153.78 MB | 3,639,327 |
+| MySQL | SQLite | 4.08s | 73,989 rows/sec | 165.06 MB | 3,536,729 |
+| MongoDB | SQLite | 5.25s | 57,431 rows/sec | 328.99 MB | 9,743,596 |
+| SQLite | MySQL | 5.82s | 51,821 rows/sec | 223.22 MB | 3,487,204 |
