@@ -47,3 +47,5 @@ mysql-data/
 *.json
 *.db
 *.txt
+
+*.md
