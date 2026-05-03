@@ -90,6 +90,10 @@ func (f *FileStateStore) flushIfDirty() error {
 // writeToDiskLocked serializes and writes the state to disk.
 // Caller MUST hold f.mu.
 func (f *FileStateStore) writeToDiskLocked() error {
+	if f.path == "" {
+		return nil // No-op if no path provided
+	}
+
 	data, err := json.MarshalIndent(f.state, "", "  ")
 	if err != nil {
 		return err
@@ -107,6 +111,14 @@ func (f *FileStateStore) Load() (*types.MigrationState, error) {
 	defer f.mu.Unlock()
 
 	if f.state != nil {
+		return f.state, nil
+	}
+
+	if f.path == "" {
+		f.state = &types.MigrationState{
+			Resources: make(map[string]types.ResourceState),
+			UpdatedAt: time.Now(),
+		}
 		return f.state, nil
 	}
 
@@ -177,6 +189,14 @@ func (f *FileStateStore) UpdateResource(resource string, update func(*types.Reso
 
 // loadLocked initializes f.state from disk. Caller MUST hold f.mu.
 func (f *FileStateStore) loadLocked() error {
+	if f.path == "" {
+		f.state = &types.MigrationState{
+			Resources: make(map[string]types.ResourceState),
+			UpdatedAt: time.Now(),
+		}
+		return nil
+	}
+
 	data, err := os.ReadFile(f.path)
 	if err != nil {
 		if os.IsNotExist(err) {
