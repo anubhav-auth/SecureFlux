@@ -35,8 +35,7 @@ type SourceAdapter interface {
     DiscoverResources(ctx context.Context) ([]Resource, error)
     GetResourceSchema(ctx context.Context, resource string) (*Schema, error)
     GetDependencies(ctx context.Context) ([]Dependency, error)
-    StreamBatches(ctx context.Context, resource string, batchSize int) (<-chan GenericBatch, error)
-    Capabilities() SourceCapabilities
+    StreamBatches(ctx context.Context, resource string, batchSize int) (<-chan *types.GenericBatch, error)    Capabilities() SourceCapabilities
 }
 
 ```
