@@ -137,9 +137,11 @@ func (s *SQLiteSource) GetDependencies(ctx context.Context) ([]types.Dependency,
 			// Scan into standard types first to avoid scan errors on modernc driver
 			if err := rows.Scan(&id, &seq, &table, &from, &to, &onUpdate, &onDelete, &match); err == nil {
 				deps = append(deps, types.Dependency{
-					From: tbl.Name,
-					To:   table,
-					Type: "foreign_key",
+					From:       tbl.Name,
+					To:         table,
+					Type:       "foreign_key",
+					FromColumn: from,
+					ToColumn:   to,
 				})
 			}
 		}
