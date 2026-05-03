@@ -4,9 +4,9 @@
     "large_dataset": {
       "resource": "large_dataset",
       "status": "failed",
-      "rows_synced": 0,
-      "updated_at": "2026-05-03T18:05:20.609646136+05:30"
+      "rows_synced": 100,
+      "updated_at": "2026-05-03T18:58:12.278887338+05:30"
     }
   },
-  "updated_at": "2026-05-03T18:05:20.60964826+05:30"
+  "updated_at": "2026-05-03T18:58:12.278889532+05:30"
 }
