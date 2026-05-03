@@ -1,0 +1,36 @@
+# Synq Configuration (YAML)
+# High-performance database migration tool
+
+# --- Connectivity ---
+# Connection strings for source and destination databases.
+# Supports: postgres://, mysql://, mongodb://, sqlite://
+source: "mysql://user:password@tcp(localhost:3306)/source_db?parseTime=true"
+dest: "postgres://user:password@localhost:5432/dest_db?sslmode=disable"
+
+# --- Performance ---
+batch_size: 5000     # Number of records per batch
+workers: 8           # Number of parallel worker goroutines (Set to 1 for SQLite)
+
+# --- Schema Management ---
+auto_create_schema: true  # Automatically generate and apply destination tables
+
+# --- Resiliency & Logging ---
+error_threshold: 0.05      # Stop if more than 5% of records fail
+dlq_path: "failures.jsonl" # Path to record failed rows
+log_level: "info"          # debug, info, warn, error
+quiet: false               # Suppress non-error output
+
+# --- Ordering Strategies ---
+strategies:
+  dependency: "topological" # topological, alphabetical, explicit, none
+  type_mapping: "auto"      # auto, strict, permissive
+
+# --- Resource Filtering ---
+# Optional: Define which tables to include or exclude
+tables:
+  include: ["*"]
+  exclude: ["temp_*", "cache_*"]
+
+# --- Checkpointing ---
+# Allows resuming interrupted migrations
+checkpoint_path: ".synq_state.json"
