@@ -117,8 +117,22 @@ func (s *StressSeeder) setupSQL(t testing.TB, withData bool) {
 	require.NoError(t, pingErr, "Failed to connect to database %s after retries", s.Scheme)
 
 	tables := []string{"order_items", "shipments", "orders", "products", "shipping_providers", "customers", "customer_segments", "audit_logs"}
+	
+	// FIX: Disable FK checks during cleanup to handle existing constraints from previous failed runs
+	if s.Scheme == "mysql" {
+		s.execSQL(t, db, "SET FOREIGN_KEY_CHECKS = 0")
+		defer s.execSQL(t, db, "SET FOREIGN_KEY_CHECKS = 1")
+	} else if s.Scheme == "postgres" {
+		s.execSQL(t, db, "SET session_replication_role = 'replica'")
+		defer s.execSQL(t, db, "SET session_replication_role = 'origin'")
+	}
+
 	for _, tbl := range tables {
-		s.execSQL(t, db, fmt.Sprintf("DROP TABLE IF EXISTS %s", tbl))
+		if s.Scheme == "postgres" {
+			s.execSQL(t, db, fmt.Sprintf("DROP TABLE IF EXISTS %s CASCADE", tbl))
+		} else {
+			s.execSQL(t, db, fmt.Sprintf("DROP TABLE IF EXISTS %s", tbl))
+		}
 	}
 
 	s.execSQL(t, db, `CREATE TABLE customer_segments (id INT PRIMARY KEY, name VARCHAR(50))`)
@@ -311,22 +325,83 @@ func (s *StressSeeder) generateRowData(table string, id int) []interface{} {
 		filler := strings.Repeat("x", 100)
 		return []interface{}{id, segId, email, ssn, cc, prefs, isActive, createdAt, filler}
 	case "orders":
-		custId := s.rng.Intn(1000000)
+		custId := s.rng.Intn(int(1000000 * ScaleFactor))
 		provId := s.rng.Intn(1000)
 		return []interface{}{id, custId, provId, "PENDING", 10.50}
 	case "shipments":
-		orderId := s.rng.Intn(4000000)
+		orderId := s.rng.Intn(int(4000000 * ScaleFactor))
 		tracking := fmt.Sprintf("TRK-%d", id)
 		return []interface{}{id, orderId, tracking}
 	case "order_items":
-		orderId := s.rng.Intn(4000000)
-		prodId := s.rng.Intn(50000)
+		orderId := s.rng.Intn(int(4000000 * ScaleFactor))
+		prodId := s.rng.Intn(int(50000 * ScaleFactor))
 		return []interface{}{id, orderId, prodId}
 	case "audit_logs":
 		return []interface{}{id, "system log entry"}
 	default:
 		return []interface{}{id}
 	}
+}
+
+// ValidateDataIntegrity checks that data was migrated and relationships (Foreign Keys) are preserved.
+func (s *StressSeeder) ValidateDataIntegrity(t testing.TB) {
+	if s.Scheme == "mongodb" {
+		s.validateMongo(t)
+		return
+	}
+
+	db, err := sql.Open(s.getDriver(), s.getCleanDSN())
+	require.NoError(t, err)
+	defer db.Close()
+
+	// 1. Verify Row Counts (Sample check for orders)
+	expectedOrders := int(4000000 * ScaleFactor)
+	var count int
+	err = db.QueryRow("SELECT COUNT(*) FROM orders").Scan(&count)
+	require.NoError(t, err)
+	require.Equal(t, expectedOrders, count, "Row count mismatch in orders")
+
+	// 2. Verify Referential Integrity (Sample: Orders -> Customers)
+	// Every order must have a valid customer_id. 
+	// We check for "orphans" (orders with customer_id that don't exist in customers table).
+	var orphans int
+	query := "SELECT COUNT(*) FROM orders o LEFT JOIN customers c ON o.customer_id = c.id WHERE c.id IS NULL"
+	err = db.QueryRow(query).Scan(&orphans)
+	require.NoError(t, err)
+	require.Equal(t, 0, orphans, "Referential integrity broken: found %d orphaned orders", orphans)
+
+	// 3. Verify Complex Relationship (OrderItems -> Orders -> Customers)
+	var validJoinCount int
+	query = "SELECT COUNT(oi.id) FROM order_items oi JOIN orders o ON oi.order_id = o.id JOIN customers c ON o.customer_id = c.id"
+	err = db.QueryRow(query).Scan(&validJoinCount)
+	require.NoError(t, err)
+	require.Greater(t, validJoinCount, 0, "Data join failed: relations not preserved")
+
+	t.Logf("✅ Data Integrity Validated for %s: Relations preserved.", s.Scheme)
+}
+
+func (s *StressSeeder) validateMongo(t testing.TB) {
+	ctx := context.Background()
+	client, err := mongo.Connect(ctx, options.Client().ApplyURI(s.DSN))
+	require.NoError(t, err)
+	defer client.Disconnect(ctx)
+
+	dbName := "stress_db"
+	if strings.Contains(s.DSN, "/") {
+		parts := strings.Split(s.DSN, "/")
+		if len(parts) > 3 {
+			dbName = strings.Split(parts[len(parts)-1], "?")[0]
+		}
+	}
+	db := client.Database(dbName)
+
+	// Verify Row Count
+	expectedOrders := int64(4000000 * ScaleFactor)
+	count, err := db.Collection("orders").EstimatedDocumentCount(ctx)
+	require.NoError(t, err)
+	require.Equal(t, expectedOrders, count)
+
+	t.Logf("✅ Data Integrity Validated for Mongo: Documents preserved.")
 }
 
 func (s *StressSeeder) getDriver() string {
