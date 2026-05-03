@@ -103,7 +103,7 @@ func (s *AdapterTestSuite) testWriteRead(t *testing.T, src adapter.SourceAdapter
 	// Allow some propagation delay for eventually consistent stores
 	time.Sleep(100 * time.Millisecond)
 
-	stream, err := src.StreamBatches(ctx, s.Resource, 100)
+	stream, err := src.StreamBatches(ctx, s.Resource, 100, nil)
 	require.NoError(t, err, "StreamBatches failed")
 
 	var readRecords []types.GenericRecord
