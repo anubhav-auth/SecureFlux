@@ -148,8 +148,8 @@ func (s *SQLiteSource) GetDependencies(ctx context.Context) ([]types.Dependency,
 	return deps, nil
 }
 
-func (s *SQLiteSource) StreamBatches(ctx context.Context, resource string, batchSize int) (<-chan types.GenericBatch, error) {
-	out := make(chan types.GenericBatch, 1)
+func (s *SQLiteSource) StreamBatches(ctx context.Context, resource string, batchSize int) (<-chan *types.GenericBatch, error) {
+	out := make(chan *types.GenericBatch, 1)
 
 	go func() {
 		defer close(out)
@@ -201,7 +201,7 @@ func (s *SQLiteSource) StreamBatches(ctx context.Context, resource string, batch
 
 			if len(batch.Records) >= batchSize {
 				select {
-				case out <- *batch:
+				case out <- batch:
 				case <-ctx.Done():
 					return
 				}
@@ -213,7 +213,7 @@ func (s *SQLiteSource) StreamBatches(ctx context.Context, resource string, batch
 
 		if len(batch.Records) > 0 {
 			select {
-			case out <- *batch:
+			case out <- batch:
 			case <-ctx.Done():
 				return
 			}
