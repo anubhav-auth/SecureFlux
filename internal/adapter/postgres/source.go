@@ -11,6 +11,7 @@ import (
 	"github.com/anubhav-auth/synq/internal/types"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/rs/zerolog/log"
 )
 
@@ -198,8 +199,8 @@ func (p *PostgresSource) GetDependencies(ctx context.Context) ([]types.Dependenc
 	return deps, nil
 }
 
-func (p *PostgresSource) StreamBatches(ctx context.Context, resource string, batchSize int) (<-chan types.GenericBatch, error) {
-	out := make(chan types.GenericBatch, 1)
+func (p *PostgresSource) StreamBatches(ctx context.Context, resource string, batchSize int) (<-chan *types.GenericBatch, error) {
+	out := make(chan *types.GenericBatch, 1)
 
 	go func() {
 		defer close(out)
@@ -218,6 +219,12 @@ func (p *PostgresSource) StreamBatches(ctx context.Context, resource string, bat
 			return
 		}
 
+		// OPTIMIZATION: Reusable buffers for scanning
+		var cols []string
+		var values []interface{}
+		var scanArgs []interface{}
+		var fds []pgconn.FieldDescription
+
 		for {
 			select {
 			case <-ctx.Done():
@@ -231,20 +238,16 @@ func (p *PostgresSource) StreamBatches(ctx context.Context, resource string, bat
 				return
 			}
 
-			fds := rows.FieldDescriptions()
-			cols := make([]string, len(fds))
-			for i, fd := range fds {
-				cols[i] = string(fd.Name)
-			}
-
-			// OPTIMIZATION: Pre-allocate scan destination slices
-			// This replaces rows.Values() which allocates a new slice every row.
-			// By creating 'values' once per batch and scanning into pointers to it,
-			// we avoid allocating []interface{} for every row.
-			values := make([]interface{}, len(cols))
-			scanArgs := make([]interface{}, len(cols))
-			for i := range values {
-				scanArgs[i] = &values[i]
+			// Initialize buffers on first fetch or if schema changed (unlikely in one table)
+			if cols == nil {
+				fds = rows.FieldDescriptions()
+				cols = make([]string, len(fds))
+				values = make([]interface{}, len(fds))
+				scanArgs = make([]interface{}, len(fds))
+				for i, fd := range fds {
+					cols[i] = string(fd.Name)
+					scanArgs[i] = &values[i]
+				}
 			}
 
 			batch := types.GetBatch()
@@ -255,7 +258,6 @@ func (p *PostgresSource) StreamBatches(ctx context.Context, resource string, bat
 			for rows.Next() {
 				count++
 				
-				// OPTIMIZATION: Scan into reusable slice instead of rows.Values()
 				if err := rows.Scan(scanArgs...); err != nil {
 					log.Error().Err(err).Msg("failed to scan row values")
 					rows.Close()
@@ -269,12 +271,15 @@ func (p *PostgresSource) StreamBatches(ctx context.Context, resource string, bat
 
 					// Normalize Postgres Types (UUID, etc.)
 					if fds[i].DataTypeOID == 2950 { // UUID OID
-						if b, ok := val.([16]uint8); ok {
-							val = uuid.UUID(b).String()
-						} else if bSlice, ok := val.([]byte); ok && len(bSlice) == 16 {
-							var bArr [16]byte
-							copy(bArr[:], bSlice)
-							val = uuid.UUID(bArr).String()
+						switch v := val.(type) {
+						case [16]uint8:
+							val = uuid.UUID(v).String()
+						case []byte:
+							if len(v) == 16 {
+								var bArr [16]byte
+								copy(bArr[:], v)
+								val = uuid.UUID(bArr).String()
+							}
 						}
 					}
 
@@ -297,7 +302,7 @@ func (p *PostgresSource) StreamBatches(ctx context.Context, resource string, bat
 			}
 
 			select {
-			case out <- *batch:
+			case out <- batch: // Send pointer directly
 			case <-ctx.Done():
 				return
 			}
