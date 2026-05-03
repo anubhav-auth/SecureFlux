@@ -67,6 +67,84 @@ func (s *SQLiteSource) Close() error {
 	return nil
 }
 
+func (s *SQLiteSource) EstimateResourceSize(ctx context.Context, resource string) (*adapter.ResourceEstimate, error) {
+	// 1. Get row count
+	var count int64
+	query := fmt.Sprintf("SELECT COUNT(*) FROM \"%s\"", resource)
+	err := s.db.QueryRowContext(ctx, query).Scan(&count)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get row count for %s: %w", resource, err)
+	}
+
+	if count == 0 {
+		return &adapter.ResourceEstimate{RowCount: 0, AvgRowSize: 0}, nil
+	}
+
+	// 2. Sample data to estimate average row size
+	sampleQuery := fmt.Sprintf("SELECT * FROM \"%s\" LIMIT 100", resource)
+	rows, err := s.db.QueryContext(ctx, sampleQuery)
+	if err != nil {
+		return nil, fmt.Errorf("failed to sample data for %s: %w", resource, err)
+	}
+	defer rows.Close()
+
+	cols, err := rows.Columns()
+	if err != nil {
+		return nil, err
+	}
+
+	var totalSize int64
+	var sampledRows int64
+
+	readValues := make([]interface{}, len(cols))
+	readPtrs := make([]interface{}, len(cols))
+	for i := range readValues {
+		readPtrs[i] = &readValues[i]
+	}
+
+	for rows.Next() {
+		if err := rows.Scan(readPtrs...); err != nil {
+			continue
+		}
+		sampledRows++
+
+		// Estimate size of this row
+		var rowSize int64
+		for _, val := range readValues {
+			if val == nil {
+				continue
+			}
+			switch v := val.(type) {
+			case string:
+				rowSize += int64(len(v))
+			case []byte:
+				rowSize += int64(len(v))
+			case int, int64, float64:
+				rowSize += 8
+			case bool:
+				rowSize += 1
+			case time.Time:
+				rowSize += 24
+			default:
+				rowSize += int64(len(fmt.Sprintf("%v", v)))
+			}
+		}
+		// Add map overhead: ~128 bytes per column
+		rowSize += int64(len(cols) * 128)
+		totalSize += rowSize
+	}
+
+	avgSize := int64(0)
+	if sampledRows > 0 {
+		avgSize = totalSize / sampledRows
+	}
+
+	return &adapter.ResourceEstimate{
+		RowCount:   count,
+		AvgRowSize: avgSize,
+	}, nil
+}
+
 func (s *SQLiteSource) DiscoverResources(ctx context.Context) ([]types.Resource, error) {
 	query := `SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%';`
 	rows, err := s.db.QueryContext(ctx, query)
