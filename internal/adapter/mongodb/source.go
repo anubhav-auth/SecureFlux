@@ -130,8 +130,8 @@ func (m *MongoDBSource) GetDependencies(ctx context.Context) ([]types.Dependency
 	return []types.Dependency{}, nil
 }
 
-func (m *MongoDBSource) StreamBatches(ctx context.Context, resource string, batchSize int) (<-chan types.GenericBatch, error) {
-	out := make(chan types.GenericBatch, 1)
+func (m *MongoDBSource) StreamBatches(ctx context.Context, resource string, batchSize int) (<-chan *types.GenericBatch, error) {
+	out := make(chan *types.GenericBatch, 1)
 
 	go func() {
 		defer close(out)
@@ -180,7 +180,7 @@ func (m *MongoDBSource) StreamBatches(ctx context.Context, resource string, batc
 
 			if len(batch.Records) >= batchSize {
 				select {
-				case out <- *batch:
+				case out <- batch:
 				case <-ctx.Done():
 					return
 				}
@@ -193,7 +193,7 @@ func (m *MongoDBSource) StreamBatches(ctx context.Context, resource string, batc
 
 		if len(batch.Records) > 0 {
 			select {
-			case out <- *batch:
+			case out <- batch:
 			case <-ctx.Done():
 				return
 			}
