@@ -3,11 +3,11 @@
   "resources": {
     "all_types": {
       "resource": "all_types",
-      "last_pk": "69f740fb9f21a45b62a55c40",
+      "last_pk": 1,
       "status": "completed",
       "rows_synced": 2,
-      "updated_at": "2026-05-03T18:05:07.272180146+05:30"
+      "updated_at": "2026-05-03T18:49:30.785652946+05:30"
     }
   },
-  "updated_at": "2026-05-03T18:05:07.272180307+05:30"
+  "updated_at": "2026-05-03T18:49:30.785653116+05:30"
 }
