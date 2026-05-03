@@ -6,6 +6,11 @@ import (
 	"github.com/anubhav-auth/synq/internal/types"
 )
 
+type ResourceEstimate struct {
+	RowCount   int64
+	AvgRowSize int64 // in bytes
+}
+
 // SourceAdapter is the interface for reading data from a source system.
 type SourceAdapter interface {
 	// Connect initializes the connection to the source system.
@@ -26,6 +31,9 @@ type SourceAdapter interface {
 	// StreamBatches returns a channel of GenericBatch objects for a specific resource.
 	// OPTIMIZATION: Added lastPK for resumable streaming.
 	StreamBatches(ctx context.Context, resource string, batchSize int, lastPK interface{}) (<-chan *types.GenericBatch, error)
+
+	// EstimateResourceSize returns row count and average row size for a resource.
+	EstimateResourceSize(ctx context.Context, resource string) (*ResourceEstimate, error)
 
 	// Capabilities returns the feature set of this adapter.
 	Capabilities() SourceCapabilities
