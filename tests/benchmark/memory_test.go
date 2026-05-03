@@ -87,6 +87,7 @@ func BenchmarkFullMeshMemory(b *testing.B) {
 							"orders",
 							"shipments",
 							"order_items",
+							"audit_logs",
 						},
 					},
 					Strategies: config.StrategiesConfig{
@@ -112,6 +113,9 @@ func BenchmarkFullMeshMemory(b *testing.B) {
 					err := orchestrator.Run(context.Background(), cfg)
 					assert.NoError(b, err)
 				}
+				
+				// NEW: Validation Step
+				destSeeder.ValidateDataIntegrity(b)
 			})
 		}
 	}
