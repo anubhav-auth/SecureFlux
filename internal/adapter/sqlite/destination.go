@@ -89,6 +89,63 @@ func (d *SQLiteDestination) PrepareResource(ctx context.Context, resource string
 	return err
 }
 
+func (d *SQLiteDestination) GetResourceSchema(ctx context.Context, resource string) (*types.Schema, error) {
+	rows, err := d.db.QueryContext(ctx, fmt.Sprintf("PRAGMA table_info(%q)", resource))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	schema := &types.Schema{
+		ResourceName: resource,
+		Fields:       make(map[string]types.FieldType),
+	}
+
+	for rows.Next() {
+		var cid int
+		var name, dtype string
+		var notnull, pk int
+		var dflt interface{}
+		if err := rows.Scan(&cid, &name, &dtype, &notnull, &dflt, &pk); err != nil {
+			return nil, err
+		}
+		schema.Fields[name] = types.FieldType{
+			Name:         name,
+			DataType:     dtype,
+			IsNullable:   notnull == 0,
+			IsPrimaryKey: pk > 0,
+		}
+	}
+	return schema, nil
+}
+
+func (d *SQLiteDestination) AlterResource(ctx context.Context, resource string, schema *types.Schema) error {
+	if schema == nil || len(schema.Fields) == 0 {
+		return nil
+	}
+	strategy, err := convert.Get("auto")
+	if err != nil {
+		return err
+	}
+
+	var missingFields []types.FieldType
+	for _, f := range schema.Fields {
+		missingFields = append(missingFields, f)
+	}
+
+	statements, err := schema_pkg.GenerateAlterTable(resource, missingFields, "sqlite", strategy)
+	if err != nil {
+		return err
+	}
+
+	for _, stmt := range statements {
+		if _, err := d.db.ExecContext(ctx, stmt); err != nil {
+			return fmt.Errorf("failed to execute alter statement: %w", err)
+		}
+	}
+	return nil
+}
+
 // WriteBatch performs Chunked Bulk Inserts for maximum throughput
 func (d *SQLiteDestination) WriteBatch(ctx context.Context, batch types.GenericBatch) (*adapter.WriteResult, error) {
 	if len(batch.Records) == 0 {
