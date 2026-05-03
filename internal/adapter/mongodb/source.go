@@ -99,6 +99,51 @@ func (m *MongoDBSource) Close() error {
 	return nil
 }
 
+func (m *MongoDBSource) EstimateResourceSize(ctx context.Context, resource string) (*adapter.ResourceEstimate, error) {
+	collection := m.client.Database(m.database).Collection(resource)
+
+	// 1. Get row count
+	count, err := collection.EstimatedDocumentCount(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get row count for %s: %w", resource, err)
+	}
+
+	if count == 0 {
+		return &adapter.ResourceEstimate{RowCount: 0, AvgRowSize: 0}, nil
+	}
+
+	// 2. Sample data to estimate average row size
+	findOptions := options.Find().SetLimit(100)
+	cursor, err := collection.Find(ctx, bson.D{}, findOptions)
+	if err != nil {
+		return nil, fmt.Errorf("failed to sample data for %s: %w", resource, err)
+	}
+	defer cursor.Close(ctx)
+
+	var totalSize int64
+	var sampledRows int64
+
+	for cursor.Next(ctx) {
+		sampledRows++
+
+		// Get raw BSON size
+		totalSize += int64(len(cursor.Current))
+
+		// Add map overhead: MongoDB docs are complex, estimate ~1024 bytes for map structure
+		totalSize += 1024
+	}
+
+	avgSize := int64(0)
+	if sampledRows > 0 {
+		avgSize = totalSize / sampledRows
+	}
+
+	return &adapter.ResourceEstimate{
+		RowCount:   count,
+		AvgRowSize: avgSize,
+	}, nil
+}
+
 func (m *MongoDBSource) DiscoverResources(ctx context.Context) ([]types.Resource, error) {
 	db := m.client.Database(m.database)
 	cols, err := db.ListCollectionNames(ctx, bson.D{})
