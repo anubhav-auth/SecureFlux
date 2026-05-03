@@ -12,7 +12,6 @@ import (
 	"github.com/anubhav-auth/synq/internal/adapter"
 	"github.com/anubhav-auth/synq/internal/types"
 	_ "github.com/go-sql-driver/mysql"
-	"github.com/google/uuid"
 	"github.com/rs/zerolog/log"
 )
 
@@ -201,23 +200,74 @@ func (m *MySQLSource) GetDependencies(ctx context.Context) ([]types.Dependency, 
     return deps, nil
 }
 
-func (m *MySQLSource) StreamBatches(ctx context.Context, resource string, batchSize int) (<-chan *types.GenericBatch, error) {
+// FIX #3: StreamBatches now uses keyset pagination (WHERE pk > ? LIMIT ?)
+// instead of loading the entire table into memory with a single SELECT *.
+// This prevents OOM on large tables by only holding one batch in memory at a time.
+func (m *MySQLSource) StreamBatches(ctx context.Context, resource string, batchSize int, lastPK interface{}) (<-chan *types.GenericBatch, error) {
 	out := make(chan *types.GenericBatch, 1)
+
+	// Determine PK column for resuming
+	schema, _ := m.GetResourceSchema(ctx, resource)
+	pkCol := ""
+	if schema != nil {
+		for _, f := range schema.Fields {
+			if f.IsPrimaryKey {
+				pkCol = f.Name
+				break
+			}
+		}
+	}
 
 	go func() {
 		defer close(out)
 
-		query := fmt.Sprintf("SELECT * FROM `%s`", resource)
-		rows, err := m.db.QueryContext(ctx, query)
+		// FIX #3: Use keyset pagination if we have a PK column.
+		// Each iteration fetches at most batchSize rows, preventing full-table memory load.
+		if pkCol != "" {
+			m.streamWithKeysetPagination(ctx, out, resource, pkCol, batchSize, lastPK)
+		} else {
+			// Fallback for tables without a PK: single query (original behavior).
+			// These tables are typically small; if not, the user should add a PK.
+			m.streamWithSingleQuery(ctx, out, resource, batchSize)
+		}
+	}()
+
+	return out, nil
+}
+
+// streamWithKeysetPagination fetches data in bounded pages using WHERE pk > ? ORDER BY pk LIMIT ?.
+// Only one page worth of rows is in memory at a time.
+func (m *MySQLSource) streamWithKeysetPagination(ctx context.Context, out chan<- *types.GenericBatch, resource, pkCol string, batchSize int, lastPK interface{}) {
+	var currentPK interface{} = lastPK
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		default:
+		}
+
+		var query string
+		var args []interface{}
+
+		if currentPK != nil {
+			query = fmt.Sprintf("SELECT * FROM `%s` WHERE `%s` > ? ORDER BY `%s` ASC LIMIT ?", resource, pkCol, pkCol)
+			args = []interface{}{currentPK, batchSize}
+		} else {
+			query = fmt.Sprintf("SELECT * FROM `%s` ORDER BY `%s` ASC LIMIT ?", resource, pkCol)
+			args = []interface{}{batchSize}
+		}
+
+		rows, err := m.db.QueryContext(ctx, query, args...)
 		if err != nil {
-			log.Error().Err(err).Msg("failed to query table")
+			log.Error().Err(err).Str("resource", resource).Msg("failed to query table page")
 			return
 		}
-		defer rows.Close()
 
 		cols, err := rows.Columns()
 		if err != nil {
 			log.Error().Err(err).Msg("failed to get columns")
+			rows.Close()
 			return
 		}
 
@@ -227,19 +277,22 @@ func (m *MySQLSource) StreamBatches(ctx context.Context, resource string, batchS
 			readPtrs[i] = &readValues[i]
 		}
 
-		// OPTIMIZATION: Use Global Batch Pool
 		batch := types.GetBatch()
 		batch.Resource = resource
-		// OPTIMIZATION: Use strconv for zero-allocation string
 		batch.BatchID = strconv.FormatInt(time.Now().UnixNano(), 10)
+
+		// FIX #12: Capture timestamp once per batch instead of per record
+		batchTimestamp := time.Now()
+		count := 0
 
 		for rows.Next() {
 			if err := rows.Scan(readPtrs...); err != nil {
 				log.Error().Err(err).Msg("failed to scan row")
+				rows.Close()
+				types.PutBatch(batch)
 				return
 			}
 
-			// OPTIMIZATION: Use MapPool (Phase 26)
 			data := types.GetMap()
 
 			for i, col := range cols {
@@ -247,48 +300,125 @@ func (m *MySQLSource) StreamBatches(ctx context.Context, resource string, batchS
 
 				if b, ok := val.([]byte); ok {
 					val = string(b)
-					if len(val.(string)) == 36 {
-						if _, err := uuid.Parse(val.(string)); err == nil {
-							// Valid UUID
-						}
-					}
 				}
-
 				data[col] = val
 			}
 
+			// IDENTIFIER: Use the PK value as the record ID
+			var recordID interface{}
+			recordID = data[pkCol]
+
 			batch.Records = append(batch.Records, types.GenericRecord{
+				ID:       recordID,
 				Resource: resource,
 				Data:     data,
 				Metadata: types.RecordMeta{
-					SourceTimestamp: time.Now(),
+					SourceTimestamp: batchTimestamp,
 				},
 			})
 
-			if len(batch.Records) >= batchSize {
-				select {
-				case out <- batch:
-				case <-ctx.Done():
-					return
-				}
-				// OPTIMIZATION: Get new batch from global pool
-				batch = types.GetBatch()
-				batch.Resource = resource
-				batch.BatchID = strconv.FormatInt(time.Now().UnixNano(), 10)
-			}
+			// Track the last PK for the next page
+			currentPK = data[pkCol]
+			count++
+		}
+		rows.Close()
+
+		// If no rows were fetched, we've exhausted the table
+		if count == 0 {
+			types.PutBatch(batch)
+			return
 		}
 
-		if len(batch.Records) > 0 {
+		// Send the batch
+		select {
+		case out <- batch:
+		case <-ctx.Done():
+			return
+		}
+
+		// If we got fewer rows than batchSize, this was the last page
+		if count < batchSize {
+			return
+		}
+	}
+}
+
+// streamWithSingleQuery is the fallback for tables without a primary key.
+// Uses a single query but still batches records for the pipeline.
+func (m *MySQLSource) streamWithSingleQuery(ctx context.Context, out chan<- *types.GenericBatch, resource string, batchSize int) {
+	query := fmt.Sprintf("SELECT * FROM `%s`", resource)
+
+	rows, err := m.db.QueryContext(ctx, query)
+	if err != nil {
+		log.Error().Err(err).Str("resource", resource).Msg("failed to query table")
+		return
+	}
+	defer rows.Close()
+
+	cols, err := rows.Columns()
+	if err != nil {
+		log.Error().Err(err).Msg("failed to get columns")
+		return
+	}
+
+	readValues := make([]interface{}, len(cols))
+	readPtrs := make([]interface{}, len(cols))
+	for i := range readValues {
+		readPtrs[i] = &readValues[i]
+	}
+
+	batch := types.GetBatch()
+	batch.Resource = resource
+	batch.BatchID = strconv.FormatInt(time.Now().UnixNano(), 10)
+
+	// FIX #12: Capture timestamp once per batch instead of per record
+	batchTimestamp := time.Now()
+
+	for rows.Next() {
+		if err := rows.Scan(readPtrs...); err != nil {
+			log.Error().Err(err).Msg("failed to scan row")
+			return
+		}
+
+		data := types.GetMap()
+
+		for i, col := range cols {
+			val := readValues[i]
+
+			if b, ok := val.([]byte); ok {
+				val = string(b)
+			}
+			data[col] = val
+		}
+
+		batch.Records = append(batch.Records, types.GenericRecord{
+			Resource: resource,
+			Data:     data,
+			Metadata: types.RecordMeta{
+				SourceTimestamp: batchTimestamp,
+			},
+		})
+
+		if len(batch.Records) >= batchSize {
 			select {
 			case out <- batch:
 			case <-ctx.Done():
 				return
 			}
-		} else {
-			// OPTIMIZATION: Return empty batch to global pool
-			types.PutBatch(batch)
+			batch = types.GetBatch()
+			batch.Resource = resource
+			batch.BatchID = strconv.FormatInt(time.Now().UnixNano(), 10)
+			batchTimestamp = time.Now()
 		}
-	}()
+	}
 
-	return out, nil
+	if len(batch.Records) > 0 {
+		select {
+		case out <- batch:
+		case <-ctx.Done():
+			return
+		}
+	} else {
+		types.PutBatch(batch)
+	}
 }
