@@ -91,7 +91,7 @@ func LoadConfig(cfgFile string) (*Config, error) {
 		}
 	} else {
 		viper.AddConfigPath(".")
-		viper.SetConfigName("flux_config")
+		viper.SetConfigName("synq")
 		viper.SetConfigType("yaml")
 		_ = viper.ReadInConfig()
 	}
