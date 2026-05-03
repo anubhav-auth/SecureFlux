@@ -81,6 +81,16 @@ func (m *MongoDBDestination) PrepareResource(ctx context.Context, resource strin
 	return nil
 }
 
+func (m *MongoDBDestination) GetResourceSchema(ctx context.Context, resource string) (*types.Schema, error) {
+	// MongoDB is schema-less, return a schema object with no fields to indicate existence but no structure
+	return &types.Schema{ResourceName: resource, Fields: make(map[string]types.FieldType)}, nil
+}
+
+func (m *MongoDBDestination) AlterResource(ctx context.Context, resource string, schema *types.Schema) error {
+	// MongoDB is schema-less, no-op
+	return nil
+}
+
 func (m *MongoDBDestination) WriteBatch(ctx context.Context, batch types.GenericBatch) (*adapter.WriteResult, error) {
 	if len(batch.Records) == 0 {
 		return &adapter.WriteResult{}, nil
