@@ -1,0 +1,12 @@
+{
+  "id": "",
+  "resources": {
+    "large_dataset": {
+      "resource": "large_dataset",
+      "status": "failed",
+      "rows_synced": 0,
+      "updated_at": "2026-05-03T18:05:20.609646136+05:30"
+    }
+  },
+  "updated_at": "2026-05-03T18:05:20.60964826+05:30"
+}
