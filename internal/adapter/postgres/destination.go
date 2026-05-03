@@ -90,6 +90,68 @@ func (p *PostgresDestination) PrepareResource(ctx context.Context, resource stri
 	return err
 }
 
+func (p *PostgresDestination) GetResourceSchema(ctx context.Context, resource string) (*types.Schema, error) {
+	rows, err := p.pool.Query(ctx, `
+        SELECT column_name, data_type, is_nullable 
+        FROM information_schema.columns 
+        WHERE table_schema = 'public' AND table_name = $1`, resource)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	schema := &types.Schema{
+		ResourceName: resource,
+		Fields:       make(map[string]types.FieldType),
+	}
+
+	for rows.Next() {
+		var name, dtype, isNullable string
+		if err := rows.Scan(&name, &dtype, &isNullable); err != nil {
+			return nil, err
+		}
+		schema.Fields[name] = types.FieldType{
+			Name:       name,
+			DataType:   dtype,
+			IsNullable: isNullable == "YES",
+		}
+	}
+	return schema, nil
+}
+
+func (p *PostgresDestination) AlterResource(ctx context.Context, resource string, schema *types.Schema) error {
+	if schema == nil || len(schema.Fields) == 0 {
+		return nil
+	}
+	strategy, err := convert.Get("auto")
+	if err != nil {
+		return err
+	}
+
+	var missingFields []types.FieldType
+	for _, f := range schema.Fields {
+		missingFields = append(missingFields, f)
+	}
+
+	statements, err := schema_pkg.GenerateAlterTable(resource, missingFields, "postgres", strategy)
+	if err != nil {
+		return err
+	}
+
+	for _, stmt := range statements {
+		if _, err := p.pool.Exec(ctx, stmt); err != nil {
+			return fmt.Errorf("failed to execute alter statement: %w", err)
+		}
+	}
+	
+	// Clear cache to force reload on next WriteBatch
+	p.mu.Lock()
+	delete(p.columnTypes, resource)
+	p.mu.Unlock()
+	
+	return nil
+}
+
 func (p *PostgresDestination) cacheSchema(ctx context.Context, table string) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
