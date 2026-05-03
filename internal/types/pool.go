@@ -60,10 +60,13 @@ func (bp *BatchPool) Get() *GenericBatch {
 func (bp *BatchPool) Put(b *GenericBatch) {
 	// Recycle maps inside records
 	// Note: GenericRecord is a value type in the slice, but Data is a map (pointer)
-	for _, r := range b.Records {
-		if r.Data != nil {
-			PutMap(r.Data)
+	for i := range b.Records {
+		if b.Records[i].Data != nil {
+			PutMap(b.Records[i].Data)
 		}
+		// FIX #9: Zero out the struct to release references (RawBytes, Schema, etc.)
+		// Without this, stale records in the backing array prevent GC of large byte slices.
+		b.Records[i] = GenericRecord{}
 	}
 
 	b.BatchID = ""
