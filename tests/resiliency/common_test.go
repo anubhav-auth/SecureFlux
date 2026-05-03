@@ -7,10 +7,11 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	
+
 	// Drivers
 	_ "github.com/go-sql-driver/mysql"
 	_ "github.com/jackc/pgx/v5/stdlib"
@@ -29,7 +30,7 @@ import (
 
 func getTestEnvironments(t *testing.T) map[string]string {
 	_ = os.MkdirAll("./test_data", 0755)
-	
+
 	return map[string]string{
 		"postgres": "postgres://user:password@localhost:5432/source_db?sslmode=disable",
 		"mysql":    "mysql://user:password@tcp(localhost:3306)/dest_db",
@@ -41,10 +42,18 @@ func getTestEnvironments(t *testing.T) map[string]string {
 func connectSQL(t *testing.T, dbType, dsn string) *sql.DB {
 	driver := "mysql"
 	cleanDSN := strings.Replace(dsn, "mysql://", "", 1)
-	
+
 	if dbType == "postgres" {
 		driver = "pgx"
 		cleanDSN = dsn
+		// Add connection timeout for postgres
+		if !strings.Contains(cleanDSN, "connect_timeout") {
+			sep := "?"
+			if strings.Contains(cleanDSN, "?") {
+				sep = "&"
+			}
+			cleanDSN += sep + "connect_timeout=5"
+		}
 	} else if dbType == "sqlite" {
 		driver = "sqlite"
 		cleanDSN = strings.TrimPrefix(dsn, "sqlite://")
@@ -53,23 +62,37 @@ func connectSQL(t *testing.T, dbType, dsn string) *sql.DB {
 	// Force strict mode for MySQL to ensure data truncation throws errors
 	if dbType == "mysql" && !strings.Contains(cleanDSN, "sql_mode") {
 		sep := "?"
-		if strings.Contains(cleanDSN, "?") { sep = "&" }
+		if strings.Contains(cleanDSN, "?") {
+			sep = "&"
+		}
 		cleanDSN += sep + "sql_mode=STRICT_ALL_TABLES"
 	}
 
 	db, err := sql.Open(driver, cleanDSN)
 	require.NoError(t, err, "Failed to open SQL connection")
+
+	// Set connection pool limits
+	db.SetMaxOpenConns(5)
+	db.SetMaxIdleConns(1)
+	db.SetConnMaxLifetime(time.Second * 10)
+
+	// Verify connection (Fail fast if container is paused/down)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	err = db.PingContext(ctx)
+	require.NoError(t, err, "Failed to ping %s database at %s", dbType, cleanDSN)
+
 	return db
 }
 
 func verifyRowCount(t *testing.T, dbType, dsn, table string, expected int) {
 	ctx := context.Background()
-	
+
 	if dbType == "mongodb" {
 		client, err := mongo.Connect(ctx, options.Client().ApplyURI(dsn))
 		require.NoError(t, err)
 		defer client.Disconnect(ctx)
-		
+
 		count, err := client.Database("test_db").Collection(table).CountDocuments(ctx, bson.D{})
 		require.NoError(t, err)
 		assert.Equal(t, int64(expected), count, "MongoDB row count mismatch")
@@ -88,12 +111,14 @@ func verifyRowCount(t *testing.T, dbType, dsn, table string, expected int) {
 func verifyDLQCount(t *testing.T, path string, expected int) {
 	content, err := os.ReadFile(path)
 	if expected == 0 {
-		if os.IsNotExist(err) { return }
+		if os.IsNotExist(err) {
+			return
+		}
 		assert.Empty(t, content, "Expected empty DLQ but found content")
 		return
 	}
 	require.NoError(t, err, "Failed to read DLQ file")
-	
+
 	lines := 0
 	s := string(content)
 	if len(s) > 0 {
