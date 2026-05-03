@@ -27,7 +27,7 @@ func (m *MockSource) GetResourceSchema(ctx context.Context, resource string) (*t
 func (m *MockSource) GetDependencies(ctx context.Context) ([]types.Dependency, error) {
 	return nil, nil
 }
-func (m *MockSource) StreamBatches(ctx context.Context, resource string, batchSize int) (<-chan *types.GenericBatch, error) {
+func (m *MockSource) StreamBatches(ctx context.Context, resource string, batchSize int, lastPK interface{}) (<-chan *types.GenericBatch, error) {
 	out := make(chan *types.GenericBatch, len(m.batches))
 	go func() {
 		defer close(out)
