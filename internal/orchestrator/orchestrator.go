@@ -274,7 +274,16 @@ func Run(ctx context.Context, cfg *config.Config) error {
 	// CONCURRENCY CONTROL: Global write semaphore prevents connection explosion (Issue #1)
 	// Decoupled from cfg.Workers to allow higher pipeline throughput if DB allows.
 	writeLimit := cfg.Workers * 3 // Sensible default: allow more writes than per-table workers
-	if writeLimit < 20 { writeLimit = 20 }
+	if writeLimit < 20 {
+		writeLimit = 20
+	}
+
+	// FIX #15: SQLite strictly requires serialized writes to avoid BUSY errors
+	destScheme, _ := adapter.ParseScheme(cfg.DestDSN)
+	if destScheme == "sqlite" {
+		writeLimit = 1
+	}
+
 	writeSem := make(chan struct{}, writeLimit)
 	
 	transformer := pipeline.NewTransformer(cfg.Mappings, cfg.Workers)
@@ -302,12 +311,17 @@ func Run(ctx context.Context, cfg *config.Config) error {
 		// OPTIMIZATION: Buffer size scaled by workers to hide latency (Issue #8)
 		fetchBuffer := cfg.Workers * 2
 		fetcher := pipeline.NewFetcher(src, cfg.BatchSize, fetchBuffer)
+		
+		// Use a cancellable context for this resource migration
+		resCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+
 		loader := pipeline.NewLoader(dest, dlqWriter, cfg.ErrorThreshold, cfg.Workers, writeSem)
 		loader.SetStateStore(stateStore)
 
-		dataChan := fetcher.Start(ctx, resourceName, lastPK)
-		transformChan := transformer.Start(ctx, dataChan)
-		errChan := loader.Start(ctx, transformChan)
+		dataChan := fetcher.Start(resCtx, resourceName, lastPK)
+		transformChan := transformer.Start(resCtx, dataChan)
+		errChan := loader.Start(resCtx, transformChan)
 
 		done := make(chan struct{})
 		tableStart := time.Now()
@@ -326,11 +340,22 @@ func Run(ctx context.Context, cfg *config.Config) error {
 					log.Info().Str("resource", resourceName).Int64("rows", processed).Msg("progress")
 				case <-done:
 					return
+				case <-resCtx.Done():
+					return
 				}
 			}
 		}()
 
-		err := <-errChan
+		var err error
+		select {
+		case err = <-errChan:
+			if err != nil {
+				cancel() // Immediately signal all components to stop on error
+			}
+		case <-ctx.Done():
+			err = ctx.Err()
+		}
+		
 		close(done)
 
 		processed, failed := loader.GetStats()
