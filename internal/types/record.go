@@ -24,7 +24,7 @@ type SchemaHint struct {
 // GenericRecord is the universal representation of a single data unit.
 // Requirement: Phase 11 Deliverables [cite: 907]
 type GenericRecord struct {
-	ID       string                 `json:"id"`
+	ID       interface{}            `json:"id"`
 	Resource string                 `json:"resource"`
 	Data     map[string]interface{} `json:"data"`
 	RawBytes []byte                 `json:"raw_bytes,omitempty"` // For BLOBs or raw JSON
