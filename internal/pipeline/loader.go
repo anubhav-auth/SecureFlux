@@ -14,29 +14,43 @@ import (
 )
 
 type Loader struct {
-	dest       adapter.DestinationAdapter
-	// OPTIMIZATION: Removed local batchPool to fix panic (Source uses Global Pool)
-	dlq        *dlq.DLQWriter
-	errorLimit float64
-	totalRows  atomic.Int64
-	failedRows atomic.Int64
-	workers    int
-	writeSem   chan struct{} // Global concurrency limit
+	dest         adapter.DestinationAdapter
+	dlq          *dlq.DLQWriter
+	errorLimit   float64
+	totalRows    atomic.Int64
+	failedRows   atomic.Int64
+	workers      int
+	writeSem     chan struct{} // Global concurrency limit
+	fallbackChan chan *types.GenericBatch
+	fallbackWg   sync.WaitGroup
+	stateStore   StateStore
+	lastPK       atomic.Value // holds interface{} of last successful PK
 }
 
 // NewLoader creates a new Loader instance.
-// OPTIMIZATION: Added writeSem to strictly limit global concurrent DB writes
 func NewLoader(dest adapter.DestinationAdapter, dlq *dlq.DLQWriter, errorLimit float64, workers int, writeSem chan struct{}) *Loader {
 	if workers < 1 {
 		workers = 1
 	}
-	return &Loader{
-		dest:       dest,
-		dlq:        dlq,
-		errorLimit: errorLimit,
-		workers:    workers,
-		writeSem:   writeSem,
+
+	// FIX #5: Larger fallback channel buffer to prevent main pipeline blocking
+	fallbackBuffer := workers * 4
+	if fallbackBuffer < 16 {
+		fallbackBuffer = 16
 	}
+
+	return &Loader{
+		dest:         dest,
+		dlq:          dlq,
+		errorLimit:   errorLimit,
+		workers:      workers,
+		writeSem:     writeSem,
+		fallbackChan: make(chan *types.GenericBatch, fallbackBuffer),
+	}
+}
+
+func (l *Loader) SetStateStore(ss StateStore) {
+	l.stateStore = ss
 }
 
 func (l *Loader) GetStats() (int64, int64) {
@@ -44,8 +58,26 @@ func (l *Loader) GetStats() (int64, int64) {
 }
 
 func (l *Loader) Start(ctx context.Context, input <-chan *types.GenericBatch) <-chan error {
-	errCh := make(chan error, l.workers)
+	errCh := make(chan error, l.workers+1)
 	var wg sync.WaitGroup
+
+	// FIX #7: Use sync.Once to capture resource name without per-batch mutex contention
+	var resourceName string
+	var resOnce sync.Once
+
+	// FIX #5: Start multiple fallback workers instead of just one.
+	// Scale with the number of main workers, minimum 2.
+	fallbackWorkers := l.workers / 2
+	if fallbackWorkers < 2 {
+		fallbackWorkers = 2
+	}
+	for i := 0; i < fallbackWorkers; i++ {
+		l.fallbackWg.Add(1)
+		go func() {
+			defer l.fallbackWg.Done()
+			l.fallbackWorker(ctx, errCh)
+		}()
+	}
 
 	// OPTIMIZATION: Parallel workers for high throughput
 	for i := 0; i < l.workers; i++ {
@@ -53,16 +85,22 @@ func (l *Loader) Start(ctx context.Context, input <-chan *types.GenericBatch) <-
 		go func() {
 			defer wg.Done()
 
+			batchCount := 0
 			for batch := range input {
+				// FIX #7: Initialize resource name once using sync.Once (no mutex per batch)
+				resOnce.Do(func() {
+					resourceName = batch.Resource
+				})
+
 				// Handle cancellation
 				select {
 				case <-ctx.Done():
-					// FIX: Use Global Pool to recycle batch memory
 					types.PutBatch(batch)
 					continue
 				default:
 				}
 
+				failed := false
 				if len(batch.Records) > 0 {
 					// CONCURRENCY CONTROL: Acquire global write token
 					if l.writeSem != nil {
@@ -77,19 +115,30 @@ func (l *Loader) Start(ctx context.Context, input <-chan *types.GenericBatch) <-
 					}
 
 					if err != nil {
-						log.Error().Err(err).Str("resource", batch.Resource).Msg("WriteBatch failed")
-
-						if fallbackErr := l.processFallback(ctx, batch); fallbackErr != nil {
-							// Non-blocking send
-							select {
-							case errCh <- fallbackErr:
-							default:
-							}
+						log.Warn().Err(err).Str("resource", batch.Resource).Msg("Batch write failed, queuing for fallback")
+						
+						select {
+						case l.fallbackChan <- batch:
+							failed = true // Mark as failed so we DON'T recycle here
+						default:
+							log.Error().Str("resource", batch.Resource).Msg("Fallback queue full, dropping batch")
+							l.failedRows.Add(int64(len(batch.Records)))
 						}
 					} else {
 						l.totalRows.Add(result.RowsWritten)
 						l.failedRows.Add(result.RowsFailed)
+						
+						// Update last successful PK (from last record in batch)
+						if len(batch.Records) > 0 {
+							l.lastPK.Store(batch.Records[len(batch.Records)-1].ID)
+						}
 					}
+				}
+
+				batchCount++
+				// PERIODIC CHECKPOINT: Every 10 batches, update state store
+				if l.stateStore != nil && batchCount%10 == 0 {
+					l.checkpoint(batch.Resource)
 				}
 
 				if l.checkThreshold() {
@@ -100,8 +149,10 @@ func (l *Loader) Start(ctx context.Context, input <-chan *types.GenericBatch) <-
 					}
 				}
 
-				// FIX: Recycle batch to Global Pool
-				types.PutBatch(batch)
+				// Recycle batch to Global Pool ONLY if it didn't go to fallback
+				if !failed {
+					types.PutBatch(batch)
+				}
 			}
 		}()
 	}
@@ -109,10 +160,55 @@ func (l *Loader) Start(ctx context.Context, input <-chan *types.GenericBatch) <-
 	// Closer goroutine
 	go func() {
 		wg.Wait()
+		close(l.fallbackChan) // Signal fallback workers to wrap up
+		l.fallbackWg.Wait()   // Wait for all fallback workers to finish
+
+		// If context was cancelled, ensure we report it
+		if ctx.Err() != nil {
+			select {
+			case errCh <- ctx.Err():
+			default:
+			}
+		}
+
+		// FINAL CHECKPOINT (resourceName set via sync.Once, no mutex needed)
+		if resourceName != "" && l.stateStore != nil {
+			l.checkpoint(resourceName)
+		}
+
 		close(errCh)
 	}()
 
 	return errCh
+}
+
+func (l *Loader) checkpoint(resource string) {
+	if l.stateStore == nil {
+		return
+	}
+	lastPK := l.lastPK.Load()
+	if lastPK == nil {
+		return
+	}
+
+	l.stateStore.UpdateResource(resource, func(rs *types.ResourceState) {
+		rs.LastPK = lastPK
+		rs.RowsSynced = l.totalRows.Load()
+		rs.Status = types.StatusInProgress
+	})
+}
+
+func (l *Loader) fallbackWorker(ctx context.Context, errCh chan<- error) {
+	for batch := range l.fallbackChan {
+		if err := l.processFallback(ctx, batch); err != nil {
+			select {
+			case errCh <- err:
+			default:
+			}
+		}
+		// Recycle batch after fallback processing is complete
+		types.PutBatch(batch)
+	}
 }
 
 // processFallback handles recovery for a failed batch using micro-batching.
