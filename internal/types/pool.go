@@ -37,13 +37,16 @@ type BatchPool struct {
 	pool sync.Pool
 }
 
-func NewBatchPool() *BatchPool {
+func NewBatchPool(capacity int) *BatchPool {
+	if capacity <= 0 {
+		capacity = 5000 // Default fallback
+	}
 	return &BatchPool{
 		pool: sync.Pool{
 			New: func() interface{} {
 				return &GenericBatch{
 					// Pre-allocating slice capacity is key for performance
-					Records: make([]GenericRecord, 0, 5000),
+					Records: make([]GenericRecord, 0, capacity),
 				}
 			},
 		},
@@ -68,7 +71,7 @@ func (bp *BatchPool) Put(b *GenericBatch) {
 	b.SourceMeta = SourceMetadata{}
 	
 	// Reset slice length to 0 but keep the underlying capacity.
-	// This prevents re-allocating the [5000]GenericRecord array on the next Get().
+	// This prevents re-allocating the [capacity]GenericRecord array on the next Get().
 	b.Records = b.Records[:0]
 	b.Errors = b.Errors[:0]
 	
@@ -78,7 +81,14 @@ func (bp *BatchPool) Put(b *GenericBatch) {
 // OPTIMIZATION: Global Singleton for cross-component recycling.
 // This ensures Source adapters and the Pipeline share the same memory pool,
 // preventing "split pool" leaks where Source allocates but Loader returns to a different pool.
-var globalBatchPool = NewBatchPool()
+var globalBatchPool = NewBatchPool(5000)
+
+// InitGlobalBatchPool re-initializes the global pool with a specific capacity.
+// This should be called early during initialization (e.g. in main or orchestrator)
+// based on the configured batch_size.
+func InitGlobalBatchPool(capacity int) {
+	globalBatchPool = NewBatchPool(capacity)
+}
 
 // GetBatch retrieves a batch from the global pool
 func GetBatch() *GenericBatch {
