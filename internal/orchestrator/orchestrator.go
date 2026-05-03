@@ -16,6 +16,7 @@ import (
 	"github.com/anubhav-auth/synq/internal/strategy"
 	"github.com/anubhav-auth/synq/internal/types"
 	"github.com/rs/zerolog/log"
+	"golang.org/x/sync/errgroup"
 )
 
 func Run(ctx context.Context, cfg *config.Config) error {
@@ -72,6 +73,16 @@ func Run(ctx context.Context, cfg *config.Config) error {
 		return fmt.Errorf("failed to initialize DLQ: %w", err)
 	}
 	defer dlqWriter.Close()
+
+	// State Management
+	stateStore := pipeline.NewFileStateStore(cfg.CheckpointPath)
+	migrationState, err := stateStore.Load()
+	if err != nil {
+		log.Warn().Err(err).Msg("Failed to load migration state, starting fresh")
+		migrationState = &types.MigrationState{
+			Resources: make(map[string]types.ResourceState),
+		}
+	}
 
 	// --- Resource Discovery & Filtering ---
 	log.Info().Msg("Introspecting schema...")
@@ -157,69 +168,134 @@ func Run(ctx context.Context, cfg *config.Config) error {
 	// OPTIMIZATION: Initialize Global Batch Pool with configured batch size
 	types.InitGlobalBatchPool(cfg.BatchSize)
 
-	// CONCURRENCY CONTROL: Global write semaphore prevents connection explosion (Issue #1)
-	writeSem := make(chan struct{}, cfg.Workers)
-	
-	transformer := pipeline.NewTransformer(cfg.Mappings, cfg.Workers)
+	// FIX #1: Start the background state store flusher
+	stateStore.StartFlusher()
+	defer stateStore.StopFlusher()
 
-	// ExecuteResource function to wrap pipeline logic
-	executeResource := func(resourceName string) error {
-		log.Info().Str("resource", resourceName).Msg("Starting resource migration")
+	// --- Pre-flight Schema Preparation ---
+	log.Info().Msg("Preparing destination schemas...")
 
-		// --- Schema Preparation Phase ---
+	// FIX #8: Schema preparation helper function
+	prepareSchema := func(prepCtx context.Context, resName string) error {
 		if cfg.AutoCreateSchema && dest.Capabilities().SupportsSchemaCreation {
-			srcSchema, err := src.GetResourceSchema(ctx, resourceName)
-            if err != nil {
-                return fmt.Errorf("failed to get source schema for %s: %w", resourceName, err)
-            }
-            if srcSchema == nil || len(srcSchema.Fields) == 0 {
-                log.Warn().Str("resource", resourceName).Msg("source is schema-less; skipping auto-create")
-            } else {
-                srcSchema.SourceSystem = srcScheme
-                
-                // NEW: Attach matching global dependencies to this schema
-                for _, dep := range dependencies {
-                    if dep.From == resourceName {
-                        srcSchema.ForeignKeys = append(srcSchema.ForeignKeys, dep)
-                    }
-                }
+			srcSchema, err := src.GetResourceSchema(prepCtx, resName)
+			if err != nil {
+				return fmt.Errorf("failed to get source schema for %s: %w", resName, err)
+			}
+			if srcSchema == nil || len(srcSchema.Fields) == 0 {
+				log.Warn().Str("resource", resName).Msg("source is schema-less; skipping auto-create")
+				return nil
+			}
+			srcSchema.SourceSystem = srcScheme
+			
+			// Attach matching global dependencies to this schema
+			for _, dep := range dependencies {
+				if dep.From == resName {
+					srcSchema.ForeignKeys = append(srcSchema.ForeignKeys, dep)
+				}
+			}
 
-                // Check if destination already exists and handle drift
-                destSchema, err := dest.GetResourceSchema(ctx, resourceName)
-                if err == nil && destSchema != nil && len(destSchema.Fields) > 0 {
-                    // Table exists, check for drift
-                    var missingFields []types.FieldType
-                    for name, field := range srcSchema.Fields {
-                        if _, exists := destSchema.Fields[name]; !exists {
-                            missingFields = append(missingFields, field)
-                        }
-                    }
+			// Check if destination already exists and handle drift
+			destSchema, err := dest.GetResourceSchema(prepCtx, resName)
+			if err == nil && destSchema != nil && len(destSchema.Fields) > 0 {
+				// Table exists, check for drift
+				var missingFields []types.FieldType
+				for name, field := range srcSchema.Fields {
+					if _, exists := destSchema.Fields[name]; !exists {
+						missingFields = append(missingFields, field)
+					}
+				}
 
-                    if len(missingFields) > 0 {
-                        log.Info().Str("resource", resourceName).Int("count", len(missingFields)).Msg("Detected schema drift, applying ALTERS")
-                        driftSchema := &types.Schema{
-                            ResourceName: resourceName,
-                            Fields:       make(map[string]types.FieldType),
-                        }
-                        for _, f := range missingFields {
-                            driftSchema.Fields[f.Name] = f
-                        }
-                        if err := dest.AlterResource(ctx, resourceName, driftSchema); err != nil {
-                            return fmt.Errorf("failed to apply schema drift changes for %s: %w", resourceName, err)
-                        }
-                    }
-                } else {
-                    // Table does not exist, create it
-                    if err := dest.PrepareResource(ctx, resourceName, srcSchema); err != nil {
-                        return fmt.Errorf("failed to auto-create schema for %s: %w", resourceName, err)
-                    }
-                    log.Info().Str("resource", resourceName).Msg("Auto-created destination table")
-                }
-            }
+				if len(missingFields) > 0 {
+					log.Info().Str("resource", resName).Int("count", len(missingFields)).Msg("Detected schema drift, applying ALTERS")
+					driftSchema := &types.Schema{
+						ResourceName: resName,
+						Fields:       make(map[string]types.FieldType),
+					}
+					for _, f := range missingFields {
+						driftSchema.Fields[f.Name] = f
+					}
+					if err := dest.AlterResource(prepCtx, resName, driftSchema); err != nil {
+						return fmt.Errorf("failed to apply schema drift changes for %s: %w", resName, err)
+					}
+				}
+			} else {
+				// Table does not exist, create it
+				if err := dest.PrepareResource(prepCtx, resName, srcSchema); err != nil {
+					return fmt.Errorf("failed to auto-create schema for %s: %w", resName, err)
+				}
+				log.Info().Str("resource", resName).Msg("Auto-created destination table")
+			}
 		} else {
 			// Default behavior: validate the table already exists
-			if err := dest.ValidateResource(ctx, resourceName, nil); err != nil {
+			if err := dest.ValidateResource(prepCtx, resName, nil); err != nil {
 				return err
+			}
+		}
+		return nil
+	}
+
+	// FIX #8: When there are FK dependencies, schema prep MUST be sequential
+	// (respecting topological order) so referenced tables are created before dependents.
+	// When there are no dependencies, we can parallelize with a concurrency limit.
+	if len(dependencies) > 0 {
+		// Sequential schema prep respecting dependency ordering
+		for _, resName := range migrationOrder {
+			if err := prepareSchema(ctx, resName); err != nil {
+				exitCode = 3
+				return fmt.Errorf("pre-flight schema preparation failed: %w", err)
+			}
+		}
+	} else {
+		// FIX #14: Parallel with concurrency limit to avoid overwhelming the database
+		g, prepCtx := errgroup.WithContext(ctx)
+		concurrencyLimit := cfg.Workers
+		if concurrencyLimit < 1 {
+			concurrencyLimit = 4
+		}
+		if concurrencyLimit > 10 {
+			concurrencyLimit = 10 // Cap to prevent connection explosion
+		}
+		g.SetLimit(concurrencyLimit)
+
+		for _, resName := range migrationOrder {
+			resName := resName // closure capture
+			g.Go(func() error {
+				return prepareSchema(prepCtx, resName)
+			})
+		}
+
+		if err := g.Wait(); err != nil {
+			exitCode = 3
+			return fmt.Errorf("pre-flight schema preparation failed: %w", err)
+		}
+	}
+
+	// CONCURRENCY CONTROL: Global write semaphore prevents connection explosion (Issue #1)
+	// Decoupled from cfg.Workers to allow higher pipeline throughput if DB allows.
+	writeLimit := cfg.Workers * 3 // Sensible default: allow more writes than per-table workers
+	if writeLimit < 20 { writeLimit = 20 }
+	writeSem := make(chan struct{}, writeLimit)
+	
+	transformer := pipeline.NewTransformer(cfg.Mappings, cfg.Workers)
+	defer transformer.Stop()
+
+	// ExecuteResource function to wrap pipeline logic (Now only streaming)
+	executeResource := func(resourceName string) error {
+		// Check if already completed
+		if rs, ok := migrationState.Resources[resourceName]; ok && rs.Status == types.StatusCompleted {
+			log.Info().Str("resource", resourceName).Msg("Resource already completed, skipping")
+			return nil
+		}
+
+		log.Info().Str("resource", resourceName).Msg("Starting resource migration")
+
+		// RESUME LOGIC: Get last successful PK
+		var lastPK interface{}
+		if rs, ok := migrationState.Resources[resourceName]; ok {
+			lastPK = rs.LastPK
+			if lastPK != nil {
+				log.Info().Str("resource", resourceName).Interface("last_pk", lastPK).Msg("Resuming migration from checkpoint")
 			}
 		}
 
@@ -227,8 +303,9 @@ func Run(ctx context.Context, cfg *config.Config) error {
 		fetchBuffer := cfg.Workers * 2
 		fetcher := pipeline.NewFetcher(src, cfg.BatchSize, fetchBuffer)
 		loader := pipeline.NewLoader(dest, dlqWriter, cfg.ErrorThreshold, cfg.Workers, writeSem)
+		loader.SetStateStore(stateStore)
 
-		dataChan := fetcher.Start(ctx, resourceName)
+		dataChan := fetcher.Start(ctx, resourceName, lastPK)
 		transformChan := transformer.Start(ctx, dataChan)
 		errChan := loader.Start(ctx, transformChan)
 
@@ -257,6 +334,17 @@ func Run(ctx context.Context, cfg *config.Config) error {
 		close(done)
 
 		processed, failed := loader.GetStats()
+
+		// Finalize state for this resource
+		status := types.StatusCompleted
+		if err != nil {
+			status = types.StatusFailed
+		}
+		stateStore.UpdateResource(resourceName, func(rs *types.ResourceState) {
+			rs.Status = status
+			rs.RowsSynced += processed
+		})
+
 		stat := reporter.TableStat{
 			Name:            resourceName,
 			RowsRead:        processed + failed,
