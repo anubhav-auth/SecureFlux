@@ -93,3 +93,34 @@ func GenerateCreateTable(s *types.Schema, destSystem string, strategy convert.Ty
 
 	return ddl, nil
 }
+
+// GenerateAlterTable returns a list of ALTER TABLE statements to add missing columns.
+func GenerateAlterTable(resource string, missingFields []types.FieldType, destSystem string, strategy convert.TypeMappingStrategy) ([]string, error) {
+	var statements []string
+
+	for _, field := range missingFields {
+		mappedType, err := strategy.MapType(field.DataType, "", destSystem)
+		if err != nil {
+			mappedType = field.DataType
+		}
+		if mappedType == "" {
+			mappedType = "TEXT"
+		}
+
+		var colDef strings.Builder
+		colDef.WriteString(fmt.Sprintf("%q %s", field.Name, mappedType))
+
+		if !field.IsNullable {
+			colDef.WriteString(" NOT NULL")
+		}
+		
+		if field.IsUnique {
+			colDef.WriteString(" UNIQUE")
+		}
+
+		stmt := fmt.Sprintf("ALTER TABLE %q ADD COLUMN %s", resource, colDef.String())
+		statements = append(statements, stmt)
+	}
+
+	return statements, nil
+}
