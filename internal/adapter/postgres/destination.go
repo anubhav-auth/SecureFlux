@@ -47,6 +47,12 @@ func (p *PostgresDestination) Connect(ctx context.Context, cfg adapter.AdapterCo
 		return fmt.Errorf("insecure connection rejected")
 	}
 
+	// FIX #10: Configure pool sizing to prevent connection exhaustion.
+	// Without this, the pool uses pgxpool defaults which may not align with
+	// the write semaphore (writeLimit up to workers*3, min 20).
+	pgCfg.MaxConns = 20
+	pgCfg.MinConns = 2
+
 	pool, err := pgxpool.NewWithConfig(ctx, pgCfg)
 	if err != nil {
 		return fmt.Errorf("postgres connect failed: %w", err)
