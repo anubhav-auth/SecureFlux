@@ -21,11 +21,12 @@ type Loader struct {
 	totalRows  atomic.Int64
 	failedRows atomic.Int64
 	workers    int
+	writeSem   chan struct{} // Global concurrency limit
 }
 
 // NewLoader creates a new Loader instance.
-// OPTIMIZATION: Removed batchPool arg, added workers count
-func NewLoader(dest adapter.DestinationAdapter, dlq *dlq.DLQWriter, errorLimit float64, workers int) *Loader {
+// OPTIMIZATION: Added writeSem to strictly limit global concurrent DB writes
+func NewLoader(dest adapter.DestinationAdapter, dlq *dlq.DLQWriter, errorLimit float64, workers int, writeSem chan struct{}) *Loader {
 	if workers < 1 {
 		workers = 1
 	}
@@ -34,6 +35,7 @@ func NewLoader(dest adapter.DestinationAdapter, dlq *dlq.DLQWriter, errorLimit f
 		dlq:        dlq,
 		errorLimit: errorLimit,
 		workers:    workers,
+		writeSem:   writeSem,
 	}
 }
 
@@ -62,7 +64,17 @@ func (l *Loader) Start(ctx context.Context, input <-chan *types.GenericBatch) <-
 				}
 
 				if len(batch.Records) > 0 {
+					// CONCURRENCY CONTROL: Acquire global write token
+					if l.writeSem != nil {
+						l.writeSem <- struct{}{}
+					}
+
 					result, err := l.dest.WriteBatch(ctx, *batch)
+
+					// CONCURRENCY CONTROL: Release global write token
+					if l.writeSem != nil {
+						<-l.writeSem
+					}
 
 					if err != nil {
 						log.Error().Err(err).Str("resource", batch.Resource).Msg("WriteBatch failed")
@@ -103,36 +115,55 @@ func (l *Loader) Start(ctx context.Context, input <-chan *types.GenericBatch) <-
 	return errCh
 }
 
-// processFallback handles row-by-row insertion for a failed batch
+// processFallback handles recovery for a failed batch using micro-batching.
+// It chunks the failed batch into smaller segments (e.g., 50 rows) to isolate the error.
 func (l *Loader) processFallback(ctx context.Context, batch *types.GenericBatch) error {
-	for _, record := range batch.Records {
-		singleRecordBatch := types.GenericBatch{
+	const microBatchSize = 50
+	
+	for i := 0; i < len(batch.Records); i += microBatchSize {
+		end := i + microBatchSize
+		if end > len(batch.Records) {
+			end = len(batch.Records)
+		}
+		
+		microChunk := batch.Records[i:end]
+		microBatch := types.GenericBatch{
 			Resource: batch.Resource,
-			Records:  []types.GenericRecord{record},
+			Records:  microChunk,
 		}
 
-		res, err := l.dest.WriteBatch(ctx, singleRecordBatch)
+		res, err := l.dest.WriteBatch(ctx, microBatch)
+		
+		// If micro-batch fails, we fall back to row-by-row ONLY for this micro-batch
 		if err != nil || res.RowsFailed > 0 {
-			l.failedRows.Add(1)
+			for _, record := range microChunk {
+				singleRecordBatch := types.GenericBatch{
+					Resource: batch.Resource,
+					Records:  []types.GenericRecord{record},
+				}
 
-			if err != nil {
-				log.Error().Err(err).Msg("Fallback row write failed")
-			}
+				sRes, sErr := l.dest.WriteBatch(ctx, singleRecordBatch)
+				if sErr != nil || (sRes != nil && sRes.RowsFailed > 0) {
+					l.failedRows.Add(1)
+					
+					rowMap := types.Row(record.Data)
+					errToSend := sErr
+					if sRes != nil && len(sRes.Errors) > 0 {
+						errToSend = sRes.Errors[0]
+					}
+					if errToSend == nil {
+						errToSend = fmt.Errorf("unknown write error during fallback")
+					}
 
-			rowMap := types.Row(record.Data)
-			errToSend := err
-			if len(res.Errors) > 0 {
-				errToSend = res.Errors[0]
+					if dlqErr := l.dlq.Write(batch.Resource, rowMap, errToSend); dlqErr != nil {
+						log.Warn().Err(dlqErr).Msg("Failed to write to DLQ")
+					}
+				} else if sRes != nil {
+					l.totalRows.Add(sRes.RowsWritten)
+				}
 			}
-			if errToSend == nil {
-				errToSend = fmt.Errorf("unknown write error")
-			}
-
-			if dlqErr := l.dlq.Write(batch.Resource, rowMap, errToSend); dlqErr != nil {
-				fmt.Printf("Warning: Failed to write to DLQ: %v\n", dlqErr)
-			}
-		} else {
-			l.totalRows.Add(1)
+		} else if res != nil {
+			l.totalRows.Add(res.RowsWritten)
 		}
 	}
 	return nil
