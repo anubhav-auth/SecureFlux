@@ -38,7 +38,7 @@ func (i *Inspector) Run(ctx context.Context) error {
 		log.Info().Str("resource", res.Name).Msg("Auditing resource")
 
 		// 3. Stream data (using batch size 1000 for efficiency)
-		stream, err := i.adapter.StreamBatches(ctx, res.Name, 1000)
+		stream, err := i.adapter.StreamBatches(ctx, res.Name, 1000, nil)
 		if err != nil {
 			log.Error().Err(err).Str("resource", res.Name).Msg("Failed to start stream")
 			continue
