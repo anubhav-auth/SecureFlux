@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/anubhav-auth/synq/internal/adapter"
 	"github.com/anubhav-auth/synq/internal/convert"
@@ -18,12 +19,16 @@ import (
 type MySQLDestination struct {
 	db            *sql.DB
 	allowInsecure bool
+	colCache      map[string][]string // Cache for sorted columns
+	cacheMu       sync.RWMutex        // Mutex for colCache
 }
 
 var _ adapter.DestinationAdapter = (*MySQLDestination)(nil)
 
 func NewMySQLDestinationFactory(cfg adapter.AdapterConfig) (adapter.DestinationAdapter, error) {
-	dest := &MySQLDestination{}
+	dest := &MySQLDestination{
+		colCache: make(map[string][]string),
+	}
 	if val, ok := cfg.Options["allow_insecure"]; ok && val == "true" {
 		dest.allowInsecure = true
 	}
@@ -121,10 +126,91 @@ func (m *MySQLDestination) PrepareResource(ctx context.Context, resource string,
 	return err
 }
 
+func (m *MySQLDestination) GetResourceSchema(ctx context.Context, resource string) (*types.Schema, error) {
+	query := `
+        SELECT column_name, data_type, is_nullable, column_key 
+        FROM information_schema.columns 
+        WHERE table_schema = DATABASE() 
+        AND table_name = ? 
+        ORDER BY ordinal_position;`
+
+	rows, err := m.db.QueryContext(ctx, query, resource)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get columns for %s: %w", resource, err)
+	}
+	defer rows.Close()
+
+	schema := &types.Schema{
+		ResourceName: resource,
+		Fields:       make(map[string]types.FieldType),
+	}
+
+	for rows.Next() {
+		var colName, dataType, isNullable, colKey string
+		if err := rows.Scan(&colName, &dataType, &isNullable, &colKey); err != nil {
+			return nil, err
+		}
+		schema.Fields[colName] = types.FieldType{
+			Name:         colName,
+			DataType:     dataType,
+			IsNullable:   isNullable == "YES",
+			IsPrimaryKey: colKey == "PRI",
+			IsUnique:     colKey == "UNI",
+		}
+	}
+	return schema, nil
+}
+
+func (m *MySQLDestination) AlterResource(ctx context.Context, resource string, schema *types.Schema) error {
+	if schema == nil || len(schema.Fields) == 0 {
+		return nil
+	}
+	strategy, err := convert.Get("auto")
+	if err != nil {
+		return err
+	}
+
+	// We expect the schema to contain ONLY the missing fields
+	var missingFields []types.FieldType
+	for _, f := range schema.Fields {
+		missingFields = append(missingFields, f)
+	}
+
+	statements, err := schema_pkg.GenerateAlterTable(resource, missingFields, "mysql", strategy)
+	if err != nil {
+		return err
+	}
+
+	for _, stmt := range statements {
+		if _, err := m.db.ExecContext(ctx, stmt); err != nil {
+			return fmt.Errorf("failed to execute alter statement: %w", err)
+		}
+	}
+	return nil
+}
+
 // WriteBatch performs Chunked Bulk Inserts
 func (m *MySQLDestination) WriteBatch(ctx context.Context, batch types.GenericBatch) (*adapter.WriteResult, error) {
 	if len(batch.Records) == 0 {
 		return &adapter.WriteResult{}, nil
+	}
+
+	// 1. Prepare Columns (Deterministic Order - Cached)
+	m.cacheMu.RLock()
+	cols, exists := m.colCache[batch.Resource]
+	m.cacheMu.RUnlock()
+
+	if !exists {
+		firstData := batch.Records[0].Data
+		cols = make([]string, 0, len(firstData))
+		for k := range firstData {
+			cols = append(cols, k)
+		}
+		sort.Strings(cols)
+
+		m.cacheMu.Lock()
+		m.colCache[batch.Resource] = cols
+		m.cacheMu.Unlock()
 	}
 
 	tx, err := m.db.BeginTx(ctx, nil)
@@ -132,14 +218,6 @@ func (m *MySQLDestination) WriteBatch(ctx context.Context, batch types.GenericBa
 		return nil, fmt.Errorf("failed to begin transaction: %w", err)
 	}
 	defer tx.Rollback()
-
-	// 1. Prepare Columns (Deterministic Order)
-	firstData := batch.Records[0].Data
-	cols := make([]string, 0, len(firstData))
-	for k := range firstData {
-		cols = append(cols, k)
-	}
-	sort.Strings(cols)
 
 	// 2. Chunking Logic (Limit params per query to avoid max_allowed_packet issues)
 	// MySQL supports many params, but packet size is the limit. 
