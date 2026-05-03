@@ -32,9 +32,10 @@ func TestGracefulShutdown(t *testing.T) {
 	srcDSN := "postgres://user:password@localhost:5432/source_db?sslmode=disable"
 	destDSN := "mysql://user:password@tcp(localhost:3306)/dest_db"
 	
-	// Create enough data to ensure we can catch it running (100k rows)
-	setupLargeData(t, "postgres", srcDSN, "sigterm_data", true)
-	setupLargeData(t, "mysql", destDSN, "sigterm_data", false)
+	// Create enough data to ensure we can catch it running
+	rowCount := 20000
+	setupLargeData(t, "postgres", srcDSN, "sigterm_data", true, rowCount)
+	setupLargeData(t, "mysql", destDSN, "sigterm_data", false, rowCount)
 
 // 3. Create Config
 	configFile := filepath.Join(t.TempDir(), "config.yaml")
