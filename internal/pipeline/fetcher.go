@@ -3,10 +3,10 @@ package pipeline
 
 import (
 	"context"
-	"fmt"
 
 	"github.com/anubhav-auth/synq/internal/adapter"
 	"github.com/anubhav-auth/synq/internal/types"
+	"github.com/rs/zerolog/log"
 )
 
 type Fetcher struct {
@@ -28,7 +28,7 @@ func NewFetcher(source adapter.SourceAdapter, batchSize int, bufferSize int) *Fe
 	}
 }
 
-func (f *Fetcher) Start(ctx context.Context, resource string) <-chan *types.GenericBatch {
+func (f *Fetcher) Start(ctx context.Context, resource string, lastPK interface{}) <-chan *types.GenericBatch {
 	// OPTIMIZATION: Use a buffered channel (Prefetching).
 	// Tuning channel buffers based on workers and batch_size hides IO latency.
 	out := make(chan *types.GenericBatch, f.bufferSize)
@@ -37,11 +37,13 @@ func (f *Fetcher) Start(ctx context.Context, resource string) <-chan *types.Gene
 		defer close(out)
 
 		// Call the adapter's stream method
-		stream, err := f.source.StreamBatches(ctx, resource, f.batchSize)
+		stream, err := f.source.StreamBatches(ctx, resource, f.batchSize, lastPK)
 		if err != nil {
-			// In a real scenario, we might send an error batch or log via a robust error reporter.
-			// For now, we log to stdout/stderr via the orchestrator's logger context or print.
-			fmt.Printf("Error starting stream for %s: %v\n", resource, err)
+			// FIX #13: Use structured logging instead of fmt.Printf.
+			// The error is still surfaced in the pipeline — an empty channel tells the
+			// loader that 0 rows were fetched. The log message gives operators
+			// visibility into WHY a resource had zero throughput.
+			log.Error().Err(err).Str("resource", resource).Msg("Failed to start stream; resource will report 0 rows")
 			return
 		}
 
