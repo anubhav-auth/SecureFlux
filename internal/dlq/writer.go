@@ -30,6 +30,8 @@ type DLQWriter struct {
 	enc     *json.Encoder
 	entryCh chan FailedRow
 	done    chan struct{}
+	mu      sync.RWMutex // FIX: Protect against writes after close
+	closed  bool         // FIX: Track closed state
 	once    sync.Once
 }
 
@@ -95,6 +97,12 @@ func (w *DLQWriter) processEntries() {
 // Write sends a failed row to the DLQ channel for async writing.
 // This is non-blocking as long as the channel buffer has capacity.
 func (w *DLQWriter) Write(tableName string, row types.Row, errMsg error) error {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	if w.closed {
+		return fmt.Errorf("DLQ writer is closed")
+	}
+
 	entry := FailedRow{
 		Timestamp: time.Now().Format(time.RFC3339),
 		Table:     tableName,
@@ -107,13 +115,21 @@ func (w *DLQWriter) Write(tableName string, row types.Row, errMsg error) error {
 		return nil
 	default:
 		// Channel full — fall through to blocking send to maintain data integrity
-		w.entryCh <- entry
-		return nil
+		select {
+		case w.entryCh <- entry:
+			return nil
+		case <-w.done: // In case it closes while we wait
+			return fmt.Errorf("DLQ writer closed while waiting for buffer")
+		}
 	}
 }
 
 func (w *DLQWriter) Close() error {
 	w.once.Do(func() {
+		w.mu.Lock()
+		w.closed = true
+		w.mu.Unlock()
+
 		close(w.entryCh)  // Signal the writer goroutine to stop
 		<-w.done          // Wait for it to finish flushing
 	})
