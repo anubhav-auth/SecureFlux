@@ -201,8 +201,8 @@ func (m *MySQLSource) GetDependencies(ctx context.Context) ([]types.Dependency, 
     return deps, nil
 }
 
-func (m *MySQLSource) StreamBatches(ctx context.Context, resource string, batchSize int) (<-chan types.GenericBatch, error) {
-	out := make(chan types.GenericBatch, 1)
+func (m *MySQLSource) StreamBatches(ctx context.Context, resource string, batchSize int) (<-chan *types.GenericBatch, error) {
+	out := make(chan *types.GenericBatch, 1)
 
 	go func() {
 		defer close(out)
@@ -267,7 +267,7 @@ func (m *MySQLSource) StreamBatches(ctx context.Context, resource string, batchS
 
 			if len(batch.Records) >= batchSize {
 				select {
-				case out <- *batch:
+				case out <- batch:
 				case <-ctx.Done():
 					return
 				}
@@ -280,7 +280,7 @@ func (m *MySQLSource) StreamBatches(ctx context.Context, resource string, batchS
 
 		if len(batch.Records) > 0 {
 			select {
-			case out <- *batch:
+			case out <- batch:
 			case <-ctx.Done():
 				return
 			}
