@@ -55,6 +55,12 @@ func (d *SQLiteDestination) Connect(ctx context.Context, cfg adapter.AdapterConf
 		return fmt.Errorf("failed to set synchronous mode: %w", err)
 	}
 
+	// 3. Busy Timeout: Wait up to 5s for locks to clear (Phase 26 Concurrency Fix)
+	if _, err := db.ExecContext(ctx, "PRAGMA busy_timeout = 5000;"); err != nil {
+		db.Close()
+		return fmt.Errorf("failed to set busy_timeout: %w", err)
+	}
+
 	d.db = db
 	return nil
 }
