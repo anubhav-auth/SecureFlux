@@ -130,30 +130,41 @@ func (m *MongoDBSource) GetDependencies(ctx context.Context) ([]types.Dependency
 	return []types.Dependency{}, nil
 }
 
-func (m *MongoDBSource) StreamBatches(ctx context.Context, resource string, batchSize int) (<-chan *types.GenericBatch, error) {
+func (m *MongoDBSource) StreamBatches(ctx context.Context, resource string, batchSize int, lastPK interface{}) (<-chan *types.GenericBatch, error) {
 	out := make(chan *types.GenericBatch, 1)
 
 	go func() {
 		defer close(out)
 
-		// Access the collection via the client and stored db name
 		collection := m.client.Database(m.database).Collection(resource)
 
-		cursor, err := collection.Find(ctx, bson.D{})
+		filter := bson.D{}
+		if lastPK != nil {
+			// RESUME LOGIC: Start after last _id
+			// Attempt to parse lastPK as ObjectID if it looks like one
+			var pkVal interface{} = lastPK
+			if s, ok := lastPK.(string); ok && len(s) == 24 {
+				if oid, err := primitive.ObjectIDFromHex(s); err == nil {
+					pkVal = oid
+				}
+			}
+			filter = bson.D{{Key: "_id", Value: bson.D{{Key: "$gt", Value: pkVal}}}}
+		}
+
+		findOptions := options.Find().SetSort(bson.D{{Key: "_id", Value: 1}})
+		cursor, err := collection.Find(ctx, filter, findOptions)
 		if err != nil {
 			log.Error().Err(err).Msgf("failed to query collection %s", resource)
 			return
 		}
 		defer cursor.Close(ctx)
 
-		// OPTIMIZATION: Use Global Batch Pool
 		batch := types.GetBatch()
 		batch.Resource = resource
-		// OPTIMIZATION: Use strconv for zero-allocation string
-		batch.BatchID = strconv.FormatInt(time.Now().UnixNano(), 10)
+		now := time.Now()
+		batch.BatchID = strconv.FormatInt(now.UnixNano(), 10)
 
 		for cursor.Next(ctx) {
-			// OPTIMIZATION: Get map from global pool
 			data := types.GetMap()
 
 			if err := cursor.Decode(&data); err != nil {
@@ -162,8 +173,11 @@ func (m *MongoDBSource) StreamBatches(ctx context.Context, resource string, batc
 				continue
 			}
 
-			// Handle ObjectId conversion
-			if oid, ok := data["_id"].(interface{ Hex() string }); ok {
+			// IDENTIFIER: Use _id as the record ID
+			recordID := data["_id"]
+
+			// Handle ObjectId conversion for the data map itself (for destination compatibility)
+			if oid, ok := data["_id"].(primitive.ObjectID); ok {
 				data["_id"] = oid.Hex()
 			}
 
@@ -171,10 +185,11 @@ func (m *MongoDBSource) StreamBatches(ctx context.Context, resource string, batc
 			data = normalizeBSON(data)
 
 			batch.Records = append(batch.Records, types.GenericRecord{
+				ID:       recordID,
 				Resource: resource,
 				Data:     data,
 				Metadata: types.RecordMeta{
-					SourceTimestamp: time.Now(),
+					SourceTimestamp: now,
 				},
 			})
 
@@ -184,10 +199,10 @@ func (m *MongoDBSource) StreamBatches(ctx context.Context, resource string, batc
 				case <-ctx.Done():
 					return
 				}
-				// OPTIMIZATION: Get new batch from global pool
 				batch = types.GetBatch()
 				batch.Resource = resource
-				batch.BatchID = strconv.FormatInt(time.Now().UnixNano(), 10)
+				now = time.Now()
+				batch.BatchID = strconv.FormatInt(now.UnixNano(), 10)
 			}
 		}
 
@@ -198,7 +213,6 @@ func (m *MongoDBSource) StreamBatches(ctx context.Context, resource string, batc
 				return
 			}
 		} else {
-			// OPTIMIZATION: Return empty batch to global pool
 			types.PutBatch(batch)
 		}
 	}()
