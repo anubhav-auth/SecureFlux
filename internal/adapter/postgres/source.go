@@ -10,14 +10,15 @@ import (
 	"github.com/anubhav-auth/synq/internal/adapter"
 	"github.com/anubhav-auth/synq/internal/types"
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/rs/zerolog/log"
 )
 
 // PostgresSource implements adapter.SourceAdapter
+// FIX #2: Uses pgxpool.Pool instead of a single pgx.Conn to enable concurrent reads.
 type PostgresSource struct {
-	conn          *pgx.Conn
+	pool          *pgxpool.Pool
 	allowInsecure bool
 }
 
@@ -29,11 +30,12 @@ func NewPostgresSource() *PostgresSource {
 }
 
 // Capabilities definition for registration
+// FIX #2: SupportsParallelRead is now true since we use a connection pool.
 var postgresCaps = adapter.SourceCapabilities{
 	HasSchema:            true,
 	HasDependencies:      true,
 	SupportsCursors:      true,
-	SupportsParallelRead: false,
+	SupportsParallelRead: true,
 	SupportsFilters:      true,
 	StreamsOrdered:       true,
 }
@@ -58,7 +60,8 @@ func (p *PostgresSource) Connect(ctx context.Context, cfg adapter.AdapterConfig)
 	}
 
 	dsn := cfg.DSN
-	pgCfg, err := pgx.ParseConfig(dsn)
+	// FIX #2: Use pgxpool.ParseConfig instead of pgx.ParseConfig
+	pgCfg, err := pgxpool.ParseConfig(dsn)
 	if err != nil {
 		return fmt.Errorf("failed to parse DSN: %w", err)
 	}
@@ -67,23 +70,27 @@ func (p *PostgresSource) Connect(ctx context.Context, cfg adapter.AdapterConfig)
 		return fmt.Errorf("insecure connection (sslmode=disable) rejected; use --allow-insecure to override")
 	}
 
-	conn, err := pgx.ConnectConfig(ctx, pgCfg)
+	// FIX #10: Configure pool sizing (matching destination adapter best practice)
+	pgCfg.MaxConns = 10
+	pgCfg.MinConns = 2
+
+	pool, err := pgxpool.NewWithConfig(ctx, pgCfg)
 	if err != nil {
 		return fmt.Errorf("postgres connect failed: %w", err)
 	}
 
-	if err := conn.Ping(ctx); err != nil {
-		conn.Close(ctx)
+	if err := pool.Ping(ctx); err != nil {
+		pool.Close()
 		return fmt.Errorf("postgres ping failed: %w", err)
 	}
 
-	p.conn = conn
+	p.pool = pool
 	return nil
 }
 
 func (p *PostgresSource) Close() error {
-	if p.conn != nil {
-		return p.conn.Close(context.Background())
+	if p.pool != nil {
+		p.pool.Close()
 	}
 	return nil
 }
@@ -95,7 +102,7 @@ func (p *PostgresSource) DiscoverResources(ctx context.Context) ([]types.Resourc
         WHERE table_schema = 'public' 
         AND table_type = 'BASE TABLE';`
 
-	rows, err := p.conn.Query(ctx, query)
+	rows, err := p.pool.Query(ctx, query)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list tables: %w", err)
 	}
@@ -133,7 +140,7 @@ func (p *PostgresSource) GetResourceSchema(ctx context.Context, resource string)
         AND c.table_name = $1 
         ORDER BY c.ordinal_position;`
 
-	rows, err := p.conn.Query(ctx, query, resource)
+	rows, err := p.pool.Query(ctx, query, resource)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get schema for %s: %w", resource, err)
 	}
@@ -178,7 +185,7 @@ func (p *PostgresSource) GetDependencies(ctx context.Context) ([]types.Dependenc
             tc.constraint_type = 'FOREIGN KEY' 
             AND kcu.table_schema = 'public';`
 
-	rows, err := p.conn.Query(ctx, query)
+	rows, err := p.pool.Query(ctx, query)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get dependencies: %w", err)
 	}
@@ -199,13 +206,34 @@ func (p *PostgresSource) GetDependencies(ctx context.Context) ([]types.Dependenc
 	return deps, nil
 }
 
-func (p *PostgresSource) StreamBatches(ctx context.Context, resource string, batchSize int) (<-chan *types.GenericBatch, error) {
+func (p *PostgresSource) StreamBatches(ctx context.Context, resource string, batchSize int, lastPK interface{}) (<-chan *types.GenericBatch, error) {
 	out := make(chan *types.GenericBatch, 1)
+
+	// Determine PK column for resuming
+	schema, _ := p.GetResourceSchema(ctx, resource)
+	pkCol := ""
+	if schema != nil {
+		for _, f := range schema.Fields {
+			if f.IsPrimaryKey {
+				pkCol = f.Name
+				break
+			}
+		}
+	}
 
 	go func() {
 		defer close(out)
 
-		tx, err := p.conn.Begin(ctx)
+		// FIX #2: Acquire a dedicated connection from the pool for this stream.
+		// This allows other streams to run concurrently on separate connections.
+		conn, err := p.pool.Acquire(ctx)
+		if err != nil {
+			log.Error().Err(err).Str("resource", resource).Msg("failed to acquire connection for stream")
+			return
+		}
+		defer conn.Release()
+
+		tx, err := conn.Begin(ctx)
 		if err != nil {
 			log.Error().Err(err).Msg("failed to begin transaction for stream")
 			return
@@ -213,10 +241,24 @@ func (p *PostgresSource) StreamBatches(ctx context.Context, resource string, bat
 		defer tx.Rollback(ctx)
 
 		cursorName := fmt.Sprintf("synq_cursor_%s", resource)
-		query := fmt.Sprintf("DECLARE %s CURSOR FOR SELECT * FROM \"%s\"", cursorName, resource)
-		if _, err := tx.Exec(ctx, query); err != nil {
-			log.Error().Err(err).Msgf("failed to declare cursor for %s", resource)
-			return
+		
+		var query string
+		if lastPK != nil && pkCol != "" {
+			// RESUME LOGIC: Start from last successful PK
+			query = fmt.Sprintf("DECLARE %s CURSOR FOR SELECT * FROM \"%s\" WHERE \"%s\" > $1 ORDER BY \"%s\" ASC", cursorName, resource, pkCol, pkCol)
+			if _, err := tx.Exec(ctx, query, lastPK); err != nil {
+				log.Error().Err(err).Msgf("failed to declare resumable cursor for %s", resource)
+				return
+			}
+		} else {
+			query = fmt.Sprintf("DECLARE %s CURSOR FOR SELECT * FROM \"%s\"", cursorName, resource)
+			if pkCol != "" {
+				query += fmt.Sprintf(" ORDER BY \"%s\" ASC", pkCol)
+			}
+			if _, err := tx.Exec(ctx, query); err != nil {
+				log.Error().Err(err).Msgf("failed to declare cursor for %s", resource)
+				return
+			}
 		}
 
 		// OPTIMIZATION: Reusable buffers for scanning
@@ -254,6 +296,9 @@ func (p *PostgresSource) StreamBatches(ctx context.Context, resource string, bat
 			batch.Resource = resource
 			batch.BatchID = strconv.FormatInt(time.Now().UnixNano(), 10)
 
+			// FIX #12: Capture timestamp once per batch instead of per record
+			batchTimestamp := time.Now()
+
 			count := 0
 			for rows.Next() {
 				count++
@@ -286,11 +331,18 @@ func (p *PostgresSource) StreamBatches(ctx context.Context, resource string, bat
 					data[col] = val
 				}
 
+				// IDENTIFIER: Use the PK value as the record ID for checkpointing
+				var recordID interface{}
+				if pkCol != "" {
+					recordID = data[pkCol]
+				}
+
 				batch.Records = append(batch.Records, types.GenericRecord{
+					ID:       recordID,
 					Resource: resource,
 					Data:     data,
 					Metadata: types.RecordMeta{
-						SourceTimestamp: time.Now(),
+						SourceTimestamp: batchTimestamp,
 					},
 				})
 			}
