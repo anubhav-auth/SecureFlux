@@ -2,7 +2,7 @@
 
 **Synq** is a blazing-fast, single-binary database migration tool engineered for zero-downtime workflows. Written in Go, it supports PostgreSQL, MySQL, SQLite, and MongoDB with automatic dependency resolution, resilient failure handling, and zero intermediate disk usage.
 
-> **Latest Performance:** Benchmarked at **192,493 rows/second** (MySQL → PostgreSQL)
+> **Latest Performance:** Benchmarked at **311,234 rows/second** (MySQL → PostgreSQL)
 
 ---
 
@@ -616,22 +616,15 @@ Performance metrics for a full migration cycle measuring memory allocation and e
 
 ### Throughput Benchmarks
 
-Processing speed measured in rows per second.
+Processing speed measured in rows per second (Latest V2 Optimizations).
 
-| Source | Destination | Time/Op | Throughput | Memory/Op | Allocations/Op |
-|--------|-------------|---------|------------|-----------|----------------|
-| **MySQL** | **Postgres** | **1.05s** | **192,493 rows/sec** ⚡ | **155.44 MB** | **3,852,261** |
-| **Postgres** | **MongoDB** | **1.17s** | **171,640 rows/sec** | **391.57 MB** | **5,915,507** |
-| **MySQL** | **MongoDB** | **1.38s** | **146,227 rows/sec** | **390.05 MB** | **5,758,188** |
-| **MongoDB** | **Postgres** | **1.49s** | **135,226 rows/sec** | **265.46 MB** | **7,958,598** |
-| **SQLite** | **Postgres** | **1.75s** | **115,400 rows/sec** | **131.02 MB** | **2,971,037** |
-| **SQLite** | **MongoDB** | **1.87s** | **107,714 rows/sec** | **305.55 MB** | **5,305,206** |
-| **Postgres** | **MySQL** | **1.88s** | **106,959 rows/sec** | **250.52 MB** | **3,872,865** |
-| **MySQL** | **SQLite** | **4.05s** | **49,736 rows/sec** | **142.16 MB** | **2,751,085** |
-| **Postgres** | **SQLite** | **3.99s** | **50,472 rows/sec** | **139.24 MB** | **3,063,286** |
-| **MongoDB** | **SQLite** | **4.23s** | **47,602 rows/sec** | **269.87 MB** | **7,369,256** |
-| **SQLite** | **MySQL** | **4.50s** | **44,766 rows/sec** | **195.24 MB** | **2,866,120** |
-| **MongoDB** | **MySQL** | **2.46s** | **82,015 rows/sec** | **371.25 MB** | **7,923,141** |
+| Source | Destination | Throughput | Change |
+|--------|-------------|------------|--------|
+| **MySQL** | **Postgres** | **311,234 rows/sec** ⚡ | +61% |
+| **MySQL** | **MongoDB** | **260,376 rows/sec** | +78% |
+| **Postgres** | **MongoDB** | **229,786 rows/sec** | +34% |
+| **Postgres** | **MySQL** | **139,608 rows/sec** | +30% |
+| **SQLite** | **Postgres** | **115,400 rows/sec** | - |
 
 ### Performance Tuning
 
@@ -666,22 +659,20 @@ workers: 4
 
 ## Advanced Features
 
+### Checkpoint & Resume
+Synq automatically tracks migration progress in `.synq_state.json`. If a migration is interrupted, simply run it again—Synq will skip completed tables and resume partially finished ones from the last successful primary key.
+
+### Asynchronous Fallback
+When a bulk batch fails (e.g., due to a unique constraint violation), Synq automatically queues it for a background worker. The background worker retries the batch row-by-row while the main pipeline continues at full speed for valid data.
+
+### Global Worker Pool
+Fixed-resource concurrency model that maintains constant memory and CPU overhead regardless of migration size, preventing context-switching bottlenecks.
+
+### Parallel Pre-flight
+Schema discovery and destination table creation are parallelized using `errgroup`, ensuring that data starts flowing almost instantly even for databases with thousands of tables.
+
 ### Dead Letter Queue (DLQ)
-
-Failed rows are automatically saved to a JSONL file for later inspection and retry.
-
-**Example Entry:**
-```
-{
-  "timestamp": "2025-12-18T00:00:00Z",
-  "table": "users",
-  "data": {
-    "id": 42,
-    "email": "duplicate@example.com"
-  },
-  "error": "Duplicate entry 'duplicate@example.com' for key 'email'"
-}
-```
+Failed rows are automatically saved to a JSONL file for later inspection and manual retry.
 
 ### Migration Report
 
