@@ -24,7 +24,8 @@ type SourceAdapter interface {
 	GetDependencies(ctx context.Context) ([]types.Dependency, error)
 
 	// StreamBatches returns a channel of GenericBatch objects for a specific resource.
-	StreamBatches(ctx context.Context, resource string, batchSize int) (<-chan *types.GenericBatch, error)
+	// OPTIMIZATION: Added lastPK for resumable streaming.
+	StreamBatches(ctx context.Context, resource string, batchSize int, lastPK interface{}) (<-chan *types.GenericBatch, error)
 
 	// Capabilities returns the feature set of this adapter.
 	Capabilities() SourceCapabilities
