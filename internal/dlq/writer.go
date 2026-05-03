@@ -1,6 +1,7 @@
 package dlq
 
 import (
+	"bufio"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -8,6 +9,7 @@ import (
 	"time"
 
 	"github.com/anubhav-auth/synq/internal/types"
+	"github.com/rs/zerolog/log"
 )
 
 // FailedRow represents the structure written to the DLQ file.
@@ -19,11 +21,19 @@ type FailedRow struct {
 	Error     string                 `json:"error"`
 }
 
+// FIX #4: DLQWriter now uses a buffered writer and a channel-based async write path.
+// Instead of acquiring a mutex + doing JSON encode + disk I/O on every failed row,
+// rows are sent to a channel and processed by a single goroutine with a bufio.Writer.
 type DLQWriter struct {
-	file *os.File
-	mu   sync.Mutex
-	enc  *json.Encoder
+	file    *os.File
+	buf     *bufio.Writer
+	enc     *json.Encoder
+	entryCh chan FailedRow
+	done    chan struct{}
+	once    sync.Once
 }
+
+const dlqChannelBuffer = 4096 // Buffer up to 4096 failed rows before blocking
 
 // NewDLQWriter creates/opens the DLQ file with secure permissions.
 // Requirement: FR-Q05, TR-25 [cite: 116, 135]
@@ -35,17 +45,56 @@ func NewDLQWriter(path string) (*DLQWriter, error) {
 		return nil, fmt.Errorf("failed to open DLQ file: %w", err)
 	}
 
-	return &DLQWriter{
-		file: f,
-		enc:  json.NewEncoder(f),
-	}, nil
+	// FIX #4: Wrap in a bufio.Writer to batch small writes into larger I/O operations
+	bw := bufio.NewWriterSize(f, 64*1024) // 64KB write buffer
+
+	w := &DLQWriter{
+		file:    f,
+		buf:     bw,
+		enc:     json.NewEncoder(bw),
+		entryCh: make(chan FailedRow, dlqChannelBuffer),
+		done:    make(chan struct{}),
+	}
+
+	// Start background writer goroutine
+	go w.processEntries()
+
+	return w, nil
 }
 
-// Write saves a failed row to the DLQ.
-func (w *DLQWriter) Write(tableName string, row types.Row, errMsg error) error {
-	w.mu.Lock()
-	defer w.mu.Unlock()
+// processEntries drains the entry channel and writes to disk.
+// This runs on a single goroutine, eliminating the need for a mutex.
+func (w *DLQWriter) processEntries() {
+	// Periodic flush ticker to ensure entries reach disk even under low volume
+	ticker := time.NewTicker(1 * time.Second)
+	defer ticker.Stop()
 
+	for {
+		select {
+		case entry, ok := <-w.entryCh:
+			if !ok {
+				// Channel closed, flush and exit
+				if err := w.buf.Flush(); err != nil {
+					log.Warn().Err(err).Msg("Failed to flush DLQ buffer on close")
+				}
+				close(w.done)
+				return
+			}
+			if err := w.enc.Encode(entry); err != nil {
+				log.Warn().Err(err).Msg("Failed to encode DLQ entry")
+			}
+		case <-ticker.C:
+			// Periodic flush to ensure data reaches disk
+			if err := w.buf.Flush(); err != nil {
+				log.Warn().Err(err).Msg("Failed to periodic-flush DLQ buffer")
+			}
+		}
+	}
+}
+
+// Write sends a failed row to the DLQ channel for async writing.
+// This is non-blocking as long as the channel buffer has capacity.
+func (w *DLQWriter) Write(tableName string, row types.Row, errMsg error) error {
 	entry := FailedRow{
 		Timestamp: time.Now().Format(time.RFC3339),
 		Table:     tableName,
@@ -53,12 +102,20 @@ func (w *DLQWriter) Write(tableName string, row types.Row, errMsg error) error {
 		Error:     errMsg.Error(),
 	}
 
-	if err := w.enc.Encode(entry); err != nil {
-		return fmt.Errorf("failed to encode DLQ entry: %w", err)
+	select {
+	case w.entryCh <- entry:
+		return nil
+	default:
+		// Channel full — fall through to blocking send to maintain data integrity
+		w.entryCh <- entry
+		return nil
 	}
-	return nil
 }
 
 func (w *DLQWriter) Close() error {
+	w.once.Do(func() {
+		close(w.entryCh)  // Signal the writer goroutine to stop
+		<-w.done          // Wait for it to finish flushing
+	})
 	return w.file.Close()
 }
