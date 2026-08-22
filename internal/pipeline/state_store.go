@@ -15,6 +15,7 @@ type StateStore interface {
 	Load() (*types.MigrationState, error)
 	Save(state *types.MigrationState) error
 	UpdateResource(resource string, update func(*types.ResourceState)) error
+	SnapshotResource(resource string) (types.ResourceState, bool)
 }
 
 // FlushableStateStore extends StateStore with lifecycle methods for debounced flushing.
@@ -28,7 +29,7 @@ type FlushableStateStore interface {
 
 type FileStateStore struct {
 	path  string
-	mu    sync.Mutex
+	mu    sync.RWMutex
 	state *types.MigrationState
 	dirty bool           // FIX #1: track if in-memory state has unflushed changes
 	done  chan struct{}   // signals the flusher goroutine to stop
@@ -185,6 +186,19 @@ func (f *FileStateStore) UpdateResource(resource string, update func(*types.Reso
 	// Mark dirty for background flush instead of writing to disk immediately
 	f.dirty = true
 	return nil
+}
+
+// SnapshotResource returns a copy of the resource's state, safe for
+// concurrent use with UpdateResource. Unlike Load(), which returns the same
+// map pointer the store mutates, this reads under the store's lock.
+func (f *FileStateStore) SnapshotResource(resource string) (types.ResourceState, bool) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	if f.state == nil {
+		return types.ResourceState{}, false
+	}
+	rs, ok := f.state.Resources[resource]
+	return rs, ok // value copy; deep-copy here if ResourceState gains reference fields
 }
 
 // loadLocked initializes f.state from disk. Caller MUST hold f.mu.
