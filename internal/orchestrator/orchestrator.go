@@ -76,13 +76,6 @@ func Run(ctx context.Context, cfg *config.Config) error {
 
 	// State Management
 	stateStore := pipeline.NewFileStateStore(cfg.CheckpointPath)
-	migrationState, err := stateStore.Load()
-	if err != nil {
-		log.Warn().Err(err).Msg("Failed to load migration state, starting fresh")
-		migrationState = &types.MigrationState{
-			Resources: make(map[string]types.ResourceState),
-		}
-	}
 
 	// --- Resource Discovery & Filtering ---
 	log.Info().Msg("Introspecting schema...")
@@ -292,7 +285,9 @@ func Run(ctx context.Context, cfg *config.Config) error {
 	// ExecuteResource function to wrap pipeline logic (Now only streaming)
 	executeResource := func(resourceName string) error {
 		// Check if already completed
-		if rs, ok := migrationState.Resources[resourceName]; ok && rs.Status == types.StatusCompleted {
+		// FIX(audit#1): read via stateStore snapshot — the raw map is mutated
+		// concurrently by loader workers and cannot be read directly in parallel mode.
+		if rs, ok := stateStore.SnapshotResource(resourceName); ok && rs.Status == types.StatusCompleted {
 			log.Info().Str("resource", resourceName).Msg("Resource already completed, skipping")
 			return nil
 		}
@@ -301,7 +296,7 @@ func Run(ctx context.Context, cfg *config.Config) error {
 
 		// RESUME LOGIC: Get last successful PK
 		var lastPK interface{}
-		if rs, ok := migrationState.Resources[resourceName]; ok {
+		if rs, ok := stateStore.SnapshotResource(resourceName); ok {
 			lastPK = rs.LastPK
 			if lastPK != nil {
 				log.Info().Str("resource", resourceName).Interface("last_pk", lastPK).Msg("Resuming migration from checkpoint")
