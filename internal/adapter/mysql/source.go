@@ -100,6 +100,9 @@ func (m *MySQLSource) Close() error {
 }
 
 func (m *MySQLSource) EstimateResourceSize(ctx context.Context, resource string) (*adapter.ResourceEstimate, error) {
+	if err := adapter.ValidateIdentifier(resource); err != nil {
+		return nil, fmt.Errorf("invalid resource name: %w", err)
+	}
 	// 1. Get row count
 	var count int64
 	query := fmt.Sprintf("SELECT COUNT(*) FROM `%s`", resource)
@@ -316,6 +319,10 @@ func (m *MySQLSource) StreamBatches(ctx context.Context, resource string, batchS
 // streamWithKeysetPagination fetches data in bounded pages using WHERE pk > ? ORDER BY pk LIMIT ?.
 // Only one page worth of rows is in memory at a time.
 func (m *MySQLSource) streamWithKeysetPagination(ctx context.Context, out chan<- *types.GenericBatch, resource, pkCol string, batchSize int, lastPK interface{}) {
+	if err := adapter.ValidateIdentifier(resource); err != nil || adapter.ValidateIdentifier(pkCol) != nil {
+		log.Error().Err(fmt.Errorf("invalid identifier: resource=%q pk=%q", resource, pkCol)).Msg("refusing to stream")
+		return
+	}
 	var currentPK interface{} = lastPK
 
 	for {
@@ -424,6 +431,10 @@ func (m *MySQLSource) streamWithKeysetPagination(ctx context.Context, out chan<-
 // streamWithSingleQuery is the fallback for tables without a primary key.
 // Uses a single query but still batches records for the pipeline.
 func (m *MySQLSource) streamWithSingleQuery(ctx context.Context, out chan<- *types.GenericBatch, resource string, batchSize int) {
+	if err := adapter.ValidateIdentifier(resource); err != nil {
+		log.Error().Err(err).Msg("refusing to stream: invalid resource name")
+		return
+	}
 	query := fmt.Sprintf("SELECT * FROM `%s`", resource)
 
 	rows, err := m.db.QueryContext(ctx, query)

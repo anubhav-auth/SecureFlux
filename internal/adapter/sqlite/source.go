@@ -68,6 +68,9 @@ func (s *SQLiteSource) Close() error {
 }
 
 func (s *SQLiteSource) EstimateResourceSize(ctx context.Context, resource string) (*adapter.ResourceEstimate, error) {
+	if err := adapter.ValidateIdentifier(resource); err != nil {
+		return nil, fmt.Errorf("invalid resource name: %w", err)
+	}
 	// 1. Get row count
 	var count int64
 	query := fmt.Sprintf("SELECT COUNT(*) FROM \"%s\"", resource)
@@ -165,6 +168,9 @@ func (s *SQLiteSource) DiscoverResources(ctx context.Context) ([]types.Resource,
 }
 
 func (s *SQLiteSource) GetResourceSchema(ctx context.Context, resource string) (*types.Schema, error) {
+	if err := adapter.ValidateIdentifier(resource); err != nil {
+		return nil, fmt.Errorf("invalid resource name: %w", err)
+	}
 	query := fmt.Sprintf("PRAGMA table_info(\"%s\")", resource)
 	rows, err := s.db.QueryContext(ctx, query)
 	if err != nil {
@@ -203,6 +209,9 @@ func (s *SQLiteSource) GetDependencies(ctx context.Context) ([]types.Dependency,
 
 	var deps []types.Dependency
 	for _, tbl := range tables {
+		if err := adapter.ValidateIdentifier(tbl.Name); err != nil {
+			continue
+		}
 		query := fmt.Sprintf("PRAGMA foreign_key_list(\"%s\")", tbl.Name)
 		rows, err := s.db.QueryContext(ctx, query)
 		if err != nil {
@@ -229,6 +238,9 @@ func (s *SQLiteSource) GetDependencies(ctx context.Context) ([]types.Dependency,
 }
 
 func (s *SQLiteSource) StreamBatches(ctx context.Context, resource string, batchSize int, lastPK interface{}) (<-chan *types.GenericBatch, error) {
+	if err := adapter.ValidateIdentifier(resource); err != nil {
+		return nil, fmt.Errorf("invalid resource name: %w", err)
+	}
 	out := make(chan *types.GenericBatch, 1)
 
 	// Determine PK column for resuming
@@ -249,6 +261,12 @@ func (s *SQLiteSource) StreamBatches(ctx context.Context, resource string, batch
 		var query string
 		var args []interface{}
 
+		if pkCol != "" {
+			if err := adapter.ValidateIdentifier(pkCol); err != nil {
+				log.Error().Err(err).Msgf("invalid pk column for %s", resource)
+				return
+			}
+		}
 		if lastPK != nil && pkCol != "" {
 			// RESUME LOGIC: Keyset pagination
 			query = fmt.Sprintf("SELECT * FROM \"%s\" WHERE \"%s\" > ? ORDER BY \"%s\" ASC", resource, pkCol, pkCol)

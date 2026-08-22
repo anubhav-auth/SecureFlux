@@ -96,6 +96,9 @@ func (p *PostgresSource) Close() error {
 }
 
 func (p *PostgresSource) EstimateResourceSize(ctx context.Context, resource string) (*adapter.ResourceEstimate, error) {
+	if err := adapter.ValidateIdentifier(resource); err != nil {
+		return nil, fmt.Errorf("invalid resource name: %w", err)
+	}
 	// 1. Get row count
 	var count int64
 	query := fmt.Sprintf("SELECT COUNT(*) FROM \"%s\"", resource)
@@ -287,6 +290,9 @@ func (p *PostgresSource) GetDependencies(ctx context.Context) ([]types.Dependenc
 }
 
 func (p *PostgresSource) StreamBatches(ctx context.Context, resource string, batchSize int, lastPK interface{}) (<-chan *types.GenericBatch, error) {
+	if err := adapter.ValidateIdentifier(resource); err != nil {
+		return nil, fmt.Errorf("invalid resource name: %w", err)
+	}
 	out := make(chan *types.GenericBatch, 1)
 
 	// Determine PK column for resuming
@@ -324,6 +330,10 @@ func (p *PostgresSource) StreamBatches(ctx context.Context, resource string, bat
 		
 		var query string
 		if lastPK != nil && pkCol != "" {
+			if err := adapter.ValidateIdentifier(pkCol); err != nil {
+				log.Error().Err(err).Msgf("invalid pk column for %s", resource)
+				return
+			}
 			// RESUME LOGIC: Start from last successful PK
 			query = fmt.Sprintf("DECLARE %s CURSOR FOR SELECT * FROM \"%s\" WHERE \"%s\" > $1 ORDER BY \"%s\" ASC", cursorName, resource, pkCol, pkCol)
 			if _, err := tx.Exec(ctx, query, lastPK); err != nil {
@@ -333,6 +343,10 @@ func (p *PostgresSource) StreamBatches(ctx context.Context, resource string, bat
 		} else {
 			query = fmt.Sprintf("DECLARE %s CURSOR FOR SELECT * FROM \"%s\"", cursorName, resource)
 			if pkCol != "" {
+				if err := adapter.ValidateIdentifier(pkCol); err != nil {
+					log.Error().Err(err).Msgf("invalid pk column for %s", resource)
+					return
+				}
 				query += fmt.Sprintf(" ORDER BY \"%s\" ASC", pkCol)
 			}
 			if _, err := tx.Exec(ctx, query); err != nil {
