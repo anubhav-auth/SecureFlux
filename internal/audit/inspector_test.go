@@ -42,6 +42,9 @@ func (m *MockSource) StreamBatches(ctx context.Context, resource string, batchSi
 func (m *MockSource) Capabilities() adapter.SourceCapabilities {
 	return adapter.SourceCapabilities{}
 }
+func (m *MockSource) EstimateResourceSize(ctx context.Context, resource string) (*adapter.ResourceEstimate, error) {
+	return &adapter.ResourceEstimate{RowCount: int64(len(m.batches))}, nil
+}
 
 func TestInspector(t *testing.T) {
 	ctx := context.Background()
