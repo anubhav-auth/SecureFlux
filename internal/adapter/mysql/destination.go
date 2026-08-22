@@ -195,6 +195,12 @@ func (m *MySQLDestination) WriteBatch(ctx context.Context, batch types.GenericBa
 		return &adapter.WriteResult{}, nil
 	}
 
+	// AUDIT FIX #3: table and column names are interpolated into the INSERT
+	// statement; reject anything that cannot be safely quoted.
+	if err := adapter.ValidateIdentifier(batch.Resource); err != nil {
+		return nil, fmt.Errorf("invalid resource name: %w", err)
+	}
+
 	// 1. Prepare Columns (Deterministic Order - Cached)
 	m.cacheMu.RLock()
 	cols, exists := m.colCache[batch.Resource]
@@ -207,6 +213,10 @@ func (m *MySQLDestination) WriteBatch(ctx context.Context, batch types.GenericBa
 			cols = append(cols, k)
 		}
 		sort.Strings(cols)
+
+		if err := adapter.ValidateColumns(cols); err != nil {
+			return nil, fmt.Errorf("invalid column names: %w", err)
+		}
 
 		m.cacheMu.Lock()
 		m.colCache[batch.Resource] = cols
