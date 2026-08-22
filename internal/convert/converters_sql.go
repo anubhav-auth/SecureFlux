@@ -87,17 +87,26 @@ func convertPostgresToMySQL(val any, pgType string) (any, error) {
 
 func mapMySQLToPostgres(mysqlType string) (string, error) {
 	mysqlType = strings.ToUpper(mysqlType)
-	
-	if strings.Contains(mysqlType, "INT") {
-		if strings.Contains(mysqlType, "TINYINT(1)") {
-			return "BOOLEAN", nil
-		}
+
+	// AUDIT FIX #2: width-specific checks MUST run before the generic "INT"
+	// substring check, because "BIGINT"/"TINYINT"/"SMALLINT" all contain "INT".
+	// Unsigned widths are widened to the next larger signed type.
+	switch {
+	case strings.Contains(mysqlType, "BIGINT UNSIGNED"):
+		// uint64 does not fit in a signed BIGINT; NUMERIC(20,0) holds it exactly.
+		return "NUMERIC(20,0)", nil
+	case strings.Contains(mysqlType, "BIGINT"):
+		return "BIGINT", nil
+	case strings.Contains(mysqlType, "INT UNSIGNED"):
+		// uint32 does not fit in a signed INTEGER.
+		return "BIGINT", nil
+	case strings.Contains(mysqlType, "TINYINT(1)"):
+		return "BOOLEAN", nil
+	case strings.Contains(mysqlType, "SMALLINT"):
+		return "SMALLINT", nil
+	case strings.Contains(mysqlType, "MEDIUMINT"), strings.Contains(mysqlType, "INT"):
 		return "INTEGER", nil
 	}
-	if strings.Contains(mysqlType, "BIGINT") {
-		return "BIGINT", nil
-	}
-    // NEW: Handle floating point types to avoid defaulting to TEXT
 	if strings.Contains(mysqlType, "FLOAT") || strings.Contains(mysqlType, "DOUBLE") || strings.Contains(mysqlType, "REAL") {
 		return "DOUBLE PRECISION", nil
 	}

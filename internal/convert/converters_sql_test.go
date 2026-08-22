@@ -1,0 +1,29 @@
+package convert
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// Regression tests for AUDIT.md issue #2: width-specific MySQL types must be
+// checked before the generic "INT" substring match.
+func TestMapMySQLToPostgresIntegerWidths(t *testing.T) {
+	tests := []struct{ name, mysql, wantPg string }{
+		{"tinyint boolean", "TINYINT(1)", "BOOLEAN"},
+		{"smallint", "SMALLINT", "SMALLINT"},
+		{"mediumint", "MEDIUMINT", "INTEGER"},
+		{"plain int", "INT", "INTEGER"},
+		{"int unsigned", "INT UNSIGNED", "BIGINT"},
+		{"bigint", "BIGINT", "BIGINT"},
+		{"bigint unsigned", "BIGINT UNSIGNED", "NUMERIC(20,0)"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := mapMySQLToPostgres(tt.mysql)
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantPg, got)
+		})
+	}
+}
