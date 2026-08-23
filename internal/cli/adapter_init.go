@@ -55,12 +55,19 @@ func (s *{{.Name}}Source) GetDependencies(ctx context.Context) ([]types.Dependen
 	return nil, nil
 }
 
-func (s *{{.Name}}Source) StreamBatches(ctx context.Context, resource string, batchSize int) (<-chan *types.GenericBatch, error) {
+// AUDIT FIX: template must match SourceAdapter exactly — the generated
+// StreamBatches previously omitted lastPK, so scaffolded adapters did not
+// compile. Also implements EstimateResourceSize (interface requirement).
+func (s *{{.Name}}Source) StreamBatches(ctx context.Context, resource string, batchSize int, lastPK interface{}) (<-chan *types.GenericBatch, error) {
 	out := make(chan *types.GenericBatch)
 	go func() {
 		defer close(out)
 	}()
 	return out, nil
+}
+
+func (s *{{.Name}}Source) EstimateResourceSize(ctx context.Context, resource string) (*adapter.ResourceEstimate, error) {
+	return &adapter.ResourceEstimate{}, nil
 }
 
 func (s *{{.Name}}Source) Capabilities() adapter.SourceCapabilities {
