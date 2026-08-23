@@ -350,7 +350,16 @@ func Run(ctx context.Context, cfg *config.Config) error {
 		case <-ctx.Done():
 			err = ctx.Err()
 		}
-		
+
+		// AUDIT FIX #14: a closed batch channel means "no more batches", not
+		// success. If the source producer failed mid-stream, fail this
+		// resource instead of silently treating it as fully migrated.
+		if err == nil {
+			if ferr := fetcher.Err(); ferr != nil {
+				err = fmt.Errorf("stream for %s ended early: %w", resourceName, ferr)
+			}
+		}
+
 		close(done)
 
 		processed, failed := loader.GetStats()

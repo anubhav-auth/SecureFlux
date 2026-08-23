@@ -20,6 +20,9 @@ import (
 type PostgresSource struct {
 	pool          *pgxpool.Pool
 	allowInsecure bool
+
+	// AUDIT FIX #14: terminal stream error capture (see StreamErrTracker).
+	adapter.StreamErrTracker
 }
 
 // Ensure interface compliance
@@ -320,6 +323,7 @@ func (p *PostgresSource) StreamBatches(ctx context.Context, resource string, bat
 		conn, err := p.pool.Acquire(ctx)
 		if err != nil {
 			log.Error().Err(err).Str("resource", resource).Msg("failed to acquire connection for stream")
+			p.SetStreamErr(err)
 			return
 		}
 		defer conn.Release()
@@ -327,6 +331,7 @@ func (p *PostgresSource) StreamBatches(ctx context.Context, resource string, bat
 		tx, err := conn.Begin(ctx)
 		if err != nil {
 			log.Error().Err(err).Msg("failed to begin transaction for stream")
+			p.SetStreamErr(err)
 			return
 		}
 		defer tx.Rollback(ctx)
@@ -337,12 +342,14 @@ func (p *PostgresSource) StreamBatches(ctx context.Context, resource string, bat
 		if lastPK != nil && pkCol != "" {
 			if err := adapter.ValidateIdentifier(pkCol); err != nil {
 				log.Error().Err(err).Msgf("invalid pk column for %s", resource)
+				p.SetStreamErr(err)
 				return
 			}
 			// RESUME LOGIC: Start from last successful PK
 			query = fmt.Sprintf("DECLARE %s CURSOR FOR SELECT * FROM \"%s\" WHERE \"%s\" > $1 ORDER BY \"%s\" ASC", cursorName, resource, pkCol, pkCol)
 			if _, err := tx.Exec(ctx, query, lastPK); err != nil {
 				log.Error().Err(err).Msgf("failed to declare resumable cursor for %s", resource)
+				p.SetStreamErr(err)
 				return
 			}
 		} else {
@@ -350,12 +357,14 @@ func (p *PostgresSource) StreamBatches(ctx context.Context, resource string, bat
 			if pkCol != "" {
 				if err := adapter.ValidateIdentifier(pkCol); err != nil {
 					log.Error().Err(err).Msgf("invalid pk column for %s", resource)
+					p.SetStreamErr(err)
 					return
 				}
 				query += fmt.Sprintf(" ORDER BY \"%s\" ASC", pkCol)
 			}
 			if _, err := tx.Exec(ctx, query); err != nil {
 				log.Error().Err(err).Msgf("failed to declare cursor for %s", resource)
+				p.SetStreamErr(err)
 				return
 			}
 		}
@@ -376,6 +385,7 @@ func (p *PostgresSource) StreamBatches(ctx context.Context, resource string, bat
 			rows, err := tx.Query(ctx, fmt.Sprintf("FETCH FORWARD %d FROM %s", batchSize, cursorName))
 			if err != nil {
 				log.Error().Err(err).Msg("failed to fetch batch")
+				p.SetStreamErr(err)
 				return
 			}
 
@@ -404,6 +414,7 @@ func (p *PostgresSource) StreamBatches(ctx context.Context, resource string, bat
 				
 				if err := rows.Scan(scanArgs...); err != nil {
 					log.Error().Err(err).Msg("failed to scan row values")
+					p.SetStreamErr(err)
 					rows.Close()
 					return
 				}
@@ -447,6 +458,7 @@ func (p *PostgresSource) StreamBatches(ctx context.Context, resource string, bat
 			}
 			if err := rows.Err(); err != nil {
 				log.Error().Err(err).Msg("failed iterating rows; stream truncated")
+				p.SetStreamErr(err)
 				return
 			}
 			rows.Close()

@@ -16,6 +16,9 @@ import (
 
 type SQLiteSource struct {
 	db *sql.DB
+
+	// AUDIT FIX #14: terminal stream error capture (see StreamErrTracker).
+	adapter.StreamErrTracker
 }
 
 var _ adapter.SourceAdapter = (*SQLiteSource)(nil)
@@ -275,6 +278,7 @@ func (s *SQLiteSource) StreamBatches(ctx context.Context, resource string, batch
 		if pkCol != "" {
 			if err := adapter.ValidateIdentifier(pkCol); err != nil {
 				log.Error().Err(err).Msgf("invalid pk column for %s", resource)
+				s.SetStreamErr(err)
 				return
 			}
 		}
@@ -292,6 +296,7 @@ func (s *SQLiteSource) StreamBatches(ctx context.Context, resource string, batch
 		rows, err := s.db.QueryContext(ctx, query, args...)
 		if err != nil {
 			log.Error().Err(err).Msg("failed to query table")
+			s.SetStreamErr(err)
 			return
 		}
 		defer rows.Close()
@@ -299,6 +304,7 @@ func (s *SQLiteSource) StreamBatches(ctx context.Context, resource string, batch
 		cols, err := rows.Columns()
 		if err != nil {
 			log.Error().Err(err).Msg("failed to get columns")
+			s.SetStreamErr(err)
 			return
 		}
 
@@ -315,6 +321,7 @@ func (s *SQLiteSource) StreamBatches(ctx context.Context, resource string, batch
 		for rows.Next() {
 			if err := rows.Scan(readPtrs...); err != nil {
 				log.Error().Err(err).Msg("failed to scan row")
+				s.SetStreamErr(err)
 				return
 			}
 
@@ -353,6 +360,7 @@ func (s *SQLiteSource) StreamBatches(ctx context.Context, resource string, batch
 		}
 		if err := rows.Err(); err != nil {
 			log.Error().Err(err).Msg("failed iterating rows; stream truncated")
+			s.SetStreamErr(err)
 			return
 		}
 

@@ -20,6 +20,9 @@ type MongoDBSource struct {
 	client   *mongo.Client
 	database string
 	// OPTIMIZATION: Removed local batchPool to use global types.GetBatch()
+
+	// AUDIT FIX #14: terminal stream error capture (see StreamErrTracker).
+	adapter.StreamErrTracker
 }
 
 // Ensure compliance
@@ -201,6 +204,7 @@ func (m *MongoDBSource) StreamBatches(ctx context.Context, resource string, batc
 		cursor, err := collection.Find(ctx, filter, findOptions)
 		if err != nil {
 			log.Error().Err(err).Msgf("failed to query collection %s", resource)
+			m.SetStreamErr(err)
 			return
 		}
 		defer cursor.Close(ctx)
