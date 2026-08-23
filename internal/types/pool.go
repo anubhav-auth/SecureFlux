@@ -3,7 +3,11 @@ package types
 
 import (
 	"sync"
+	"sync/atomic"
 )
+
+// defaultPoolCapacity is the initial global batch pool capacity.
+const defaultPoolCapacity = 5000
 
 // MapPool reduces GC pressure by recycling map[string]interface{}
 var mapPool = sync.Pool{
@@ -84,21 +88,30 @@ func (bp *BatchPool) Put(b *GenericBatch) {
 // OPTIMIZATION: Global Singleton for cross-component recycling.
 // This ensures Source adapters and the Pipeline share the same memory pool,
 // preventing "split pool" leaks where Source allocates but Loader returns to a different pool.
-var globalBatchPool = NewBatchPool(5000)
+//
+// AUDIT FIX #18: stored behind atomic.Pointer — the previous plain global var
+// write in InitGlobalBatchPool was a data race against concurrent GetBatch/
+// PutBatch callers.
+var globalBatchPool atomic.Pointer[BatchPool]
+
+func init() {
+	globalBatchPool.Store(NewBatchPool(defaultPoolCapacity))
+}
 
 // InitGlobalBatchPool re-initializes the global pool with a specific capacity.
-// This should be called early during initialization (e.g. in main or orchestrator)
-// based on the configured batch_size.
+// Must be called before spawning goroutines that use GetBatch/PutBatch.
+// Batches allocated by the previous pool may be Put into the new one; this is
+// harmless (same layout) but pool hit-counters will drift.
 func InitGlobalBatchPool(capacity int) {
-	globalBatchPool = NewBatchPool(capacity)
+	globalBatchPool.Store(NewBatchPool(capacity))
 }
 
 // GetBatch retrieves a batch from the global pool
 func GetBatch() *GenericBatch {
-	return globalBatchPool.Get()
+	return globalBatchPool.Load().Get()
 }
 
 // PutBatch returns a batch to the global pool
 func PutBatch(b *GenericBatch) {
-	globalBatchPool.Put(b)
+	globalBatchPool.Load().Put(b)
 }
