@@ -1,6 +1,7 @@
 // internal/orchestrator/orchestrator.go
 package orchestrator
 
+
 import (
 	"context"
 	"fmt"
@@ -18,6 +19,15 @@ import (
 	"github.com/rs/zerolog/log"
 	"golang.org/x/sync/errgroup"
 )
+// Tuning bounds for parallel resource execution (AUDIT #31: previously magic numbers).
+const (
+	minResourceConcurrency = 1   // floor for cfg.Workers
+	maxResourceConcurrency = 10  // cap to prevent source connection explosion
+	minWriteLimit          = 20  // floor for global destination-write semaphore
+	writePerWorkerFactor   = 3   // writes allowed per resource worker
+	fetchBufferPerWorker   = 2   // buffered batches ahead of the transformer per worker
+)
+
 
 func Run(ctx context.Context, cfg *config.Config) error {
 	log.Info().Str("source", maskDSN(cfg.SourceDSN)).Str("dest", maskDSN(cfg.DestDSN)).Msg("Starting Synq Migration")
@@ -243,11 +253,11 @@ func Run(ctx context.Context, cfg *config.Config) error {
 		// FIX #14: Parallel with concurrency limit to avoid overwhelming the database
 		g, prepCtx := errgroup.WithContext(ctx)
 		concurrencyLimit := cfg.Workers
-		if concurrencyLimit < 1 {
-			concurrencyLimit = 4
+		if concurrencyLimit < minResourceConcurrency {
+			concurrencyLimit = minResourceConcurrency
 		}
-		if concurrencyLimit > 10 {
-			concurrencyLimit = 10 // Cap to prevent connection explosion
+		if concurrencyLimit > maxResourceConcurrency {
+			concurrencyLimit = maxResourceConcurrency // Cap to prevent connection explosion
 		}
 		g.SetLimit(concurrencyLimit)
 
@@ -266,9 +276,9 @@ func Run(ctx context.Context, cfg *config.Config) error {
 
 	// CONCURRENCY CONTROL: Global write semaphore prevents connection explosion (Issue #1)
 	// Decoupled from cfg.Workers to allow higher pipeline throughput if DB allows.
-	writeLimit := cfg.Workers * 3 // Sensible default: allow more writes than per-table workers
-	if writeLimit < 20 {
-		writeLimit = 20
+	writeLimit := cfg.Workers * writePerWorkerFactor
+	if writeLimit < minWriteLimit {
+		writeLimit = minWriteLimit
 	}
 
 	// FIX #15: SQLite strictly requires serialized writes to avoid BUSY errors
@@ -304,7 +314,7 @@ func Run(ctx context.Context, cfg *config.Config) error {
 		}
 
 		// OPTIMIZATION: Buffer size scaled by workers to hide latency (Issue #8)
-		fetchBuffer := cfg.Workers * 2
+		fetchBuffer := cfg.Workers * fetchBufferPerWorker
 		fetcher := pipeline.NewFetcher(src, cfg.BatchSize, fetchBuffer)
 		
 		// Use a cancellable context for this resource migration

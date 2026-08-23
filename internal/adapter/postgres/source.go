@@ -34,6 +34,9 @@ func NewPostgresSource() *PostgresSource {
 
 // Capabilities definition for registration
 // FIX #2: SupportsParallelRead is now true since we use a connection pool.
+// pgUUIDOID is PostgreSQL's OID for the UUID type (used by sample decoding).
+const pgUUIDOID = 2950
+
 var postgresCaps = adapter.SourceCapabilities{
 	HasSchema:            true,
 	HasDependencies:      true,
@@ -425,7 +428,7 @@ func (p *PostgresSource) StreamBatches(ctx context.Context, resource string, bat
 					val := values[i]
 
 					// Normalize Postgres Types (UUID, etc.)
-					if fds[i].DataTypeOID == 2950 { // UUID OID
+					if fds[i].DataTypeOID == pgUUIDOID {
 						switch v := val.(type) {
 						case [16]uint8:
 							val = uuid.UUID(v).String()
