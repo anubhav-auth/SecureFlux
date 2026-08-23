@@ -59,6 +59,9 @@ func (m *MongoDBDestination) Connect(ctx context.Context, cfg adapter.AdapterCon
 	}
 	
 	if err := client.Ping(ctx, nil); err != nil {
+		// AUDIT FIX #13: release the client's monitor goroutines; ctx may be
+		// cancelled so use a fresh background context (matches Close()).
+		_ = client.Disconnect(context.Background())
 		return fmt.Errorf("mongo ping failed: %w", err)
 	}
 	
