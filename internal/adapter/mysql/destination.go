@@ -158,6 +158,9 @@ func (m *MySQLDestination) GetResourceSchema(ctx context.Context, resource strin
 			IsUnique:     colKey == "UNI",
 		}
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating rows for %s: %w", resource, err)
+	}
 	return schema, nil
 }
 

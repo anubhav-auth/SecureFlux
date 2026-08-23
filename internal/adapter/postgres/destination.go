@@ -122,6 +122,9 @@ func (p *PostgresDestination) GetResourceSchema(ctx context.Context, resource st
 			IsNullable: isNullable == "YES",
 		}
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating rows for %s: %w", resource, err)
+	}
 	return schema, nil
 }
 
@@ -178,6 +181,9 @@ func (p *PostgresDestination) cacheSchema(ctx context.Context, table string) err
 		if err := rows.Scan(&name, &dtype); err == nil {
 			cols[name] = dtype
 		}
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("iterating rows for %s: %w", table, err)
 	}
 	p.columnTypes[table] = cols
 	return nil

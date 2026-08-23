@@ -130,6 +130,9 @@ func (d *SQLiteDestination) GetResourceSchema(ctx context.Context, resource stri
 			IsPrimaryKey: pk > 0,
 		}
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating rows for %s: %w", resource, err)
+	}
 	return schema, nil
 }
 

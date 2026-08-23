@@ -134,6 +134,9 @@ func (s *SQLiteSource) EstimateResourceSize(ctx context.Context, resource string
 		rowSize += int64(len(cols) * 128)
 		totalSize += rowSize
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating rows for %s: %w", resource, err)
+	}
 
 	avgSize := int64(0)
 	if sampledRows > 0 {
@@ -161,6 +164,9 @@ func (s *SQLiteSource) DiscoverResources(ctx context.Context) ([]types.Resource,
 			return nil, err
 		}
 		resources = append(resources, types.Resource{Name: name, Type: "table"})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating rows: %w", err)
 	}
 	return resources, nil
 }
@@ -196,6 +202,9 @@ func (s *SQLiteSource) GetResourceSchema(ctx context.Context, resource string) (
 			IsPrimaryKey: pk > 0,
 		}
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating rows for %s: %w", resource, err)
+	}
 	return schema, nil
 }
 
@@ -215,7 +224,8 @@ func (s *SQLiteSource) GetDependencies(ctx context.Context) ([]types.Dependency,
 		if err != nil {
 			continue
 		}
-		defer rows.Close()
+		// AUDIT FIX #9: no defer here — rows are explicitly closed at the end
+		// of each iteration; a defer would accumulate until function return.
 		for rows.Next() {
 			var id, seq int
 			var table, from, to, onUpdate, onDelete, match string
@@ -229,6 +239,9 @@ func (s *SQLiteSource) GetDependencies(ctx context.Context) ([]types.Dependency,
 					ToColumn:   to,
 				})
 			}
+		}
+		if err := rows.Err(); err != nil {
+			return nil, fmt.Errorf("iterating rows: %w", err)
 		}
 		rows.Close()
 	}
@@ -337,6 +350,10 @@ func (s *SQLiteSource) StreamBatches(ctx context.Context, resource string, batch
 				batch.Resource = resource
 				batch.BatchID = strconv.FormatInt(time.Now().UnixNano(), 10)
 			}
+		}
+		if err := rows.Err(); err != nil {
+			log.Error().Err(err).Msg("failed iterating rows; stream truncated")
+			return
 		}
 
 		if len(batch.Records) > 0 {

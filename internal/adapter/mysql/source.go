@@ -166,6 +166,9 @@ func (m *MySQLSource) EstimateResourceSize(ctx context.Context, resource string)
 		rowSize += int64(len(cols) * 128)
 		totalSize += rowSize
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating rows for %s: %w", resource, err)
+	}
 
 	avgSize := int64(0)
 	if sampledRows > 0 {
@@ -201,6 +204,9 @@ func (m *MySQLSource) DiscoverResources(ctx context.Context) ([]types.Resource, 
 			Name: name,
 			Type: "table",
 		})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating rows: %w", err)
 	}
 	return resources, nil
 }
@@ -238,6 +244,9 @@ func (m *MySQLSource) GetResourceSchema(ctx context.Context, resource string) (*
             IsUnique:     colKey == "UNI", // NEW: Detect Unique keys
         }
     }
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating rows for %s: %w", resource, err)
+	}
 	return schema, nil
 }
 
@@ -276,7 +285,10 @@ func (m *MySQLSource) GetDependencies(ctx context.Context) ([]types.Dependency, 
             ConstraintName: constraintName,
         })
     }
-    return deps, nil
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating rows: %w", err)
+	}
+	return deps, nil
 }
 
 // FIX #3: StreamBatches now uses keyset pagination (WHERE pk > ? LIMIT ?)
@@ -404,6 +416,10 @@ func (m *MySQLSource) streamWithKeysetPagination(ctx context.Context, out chan<-
 			currentPK = data[pkCol]
 			count++
 		}
+		if err := rows.Err(); err != nil {
+			log.Error().Err(err).Msg("failed iterating rows; stream truncated")
+			return
+		}
 		rows.Close()
 
 		// If no rows were fetched, we've exhausted the table
@@ -497,6 +513,10 @@ func (m *MySQLSource) streamWithSingleQuery(ctx context.Context, out chan<- *typ
 			batch.BatchID = strconv.FormatInt(time.Now().UnixNano(), 10)
 			batchTimestamp = time.Now()
 		}
+	}
+	if err := rows.Err(); err != nil {
+		log.Error().Err(err).Msg("failed iterating rows; stream truncated")
+		return
 	}
 
 	if len(batch.Records) > 0 {

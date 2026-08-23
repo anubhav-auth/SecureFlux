@@ -159,6 +159,9 @@ func (p *PostgresSource) EstimateResourceSize(ctx context.Context, resource stri
 		rowSize += int64(len(cols) * 128)
 		totalSize += rowSize
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating rows for %s: %w", resource, err)
+	}
 
 	avgSize := int64(0)
 	if sampledRows > 0 {
@@ -194,6 +197,9 @@ func (p *PostgresSource) DiscoverResources(ctx context.Context) ([]types.Resourc
 			Name: name,
 			Type: "table",
 		})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating rows: %w", err)
 	}
 	return resources, nil
 }
@@ -239,6 +245,9 @@ func (p *PostgresSource) GetResourceSchema(ctx context.Context, resource string)
 			IsPrimaryKey: isPk == "YES",
 		}
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating rows for %s: %w", resource, err)
+	}
 	return schema, nil
 }
 
@@ -278,6 +287,9 @@ func (p *PostgresSource) GetDependencies(ctx context.Context) ([]types.Dependenc
 			To:   to,
 			Type: "foreign_key",
 		})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating rows: %w", err)
 	}
 	return deps, nil
 }
@@ -432,6 +444,10 @@ func (p *PostgresSource) StreamBatches(ctx context.Context, resource string, bat
 						SourceTimestamp: batchTimestamp,
 					},
 				})
+			}
+			if err := rows.Err(); err != nil {
+				log.Error().Err(err).Msg("failed iterating rows; stream truncated")
+				return
 			}
 			rows.Close()
 
