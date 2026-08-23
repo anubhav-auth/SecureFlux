@@ -106,20 +106,25 @@ func (m *MongoDBDestination) WriteBatch(ctx context.Context, batch types.Generic
 	models := make([]mongo.WriteModel, len(batch.Records))
 
 	for i, rec := range batch.Records {
-		// OPTIMIZATION: In-place modification of _id.
-		// Previous 'denormalizeData' allocated a new map for every record (O(N) allocs).
-		// Since rec.Data is owned by the batch and recycled after this call, 
-		// modifying it in-place is safe and avoids GC pressure.
-		if val, ok := rec.Data["_id"]; ok {
+		// AUDIT FIX: convert _id WITHOUT mutating the pooled batch map.
+		// The previous in-place string->ObjectID swap corrupted the batch on
+		// retry/DLQ paths and risked cross-batch contamination via pool reuse.
+		doc := rec.Data
+		if val, ok := doc["_id"]; ok {
 			if str, ok := val.(string); ok {
 				// Convert Hex string back to ObjectID for Mongo destination
 				if oid, err := primitive.ObjectIDFromHex(str); err == nil {
-					rec.Data["_id"] = oid
+					cp := make(map[string]interface{}, len(doc))
+					for k, v := range doc {
+						cp[k] = v
+					}
+					cp["_id"] = oid
+					doc = cp
 				}
 			}
 		}
 
-		models[i] = mongo.NewInsertOneModel().SetDocument(rec.Data)
+		models[i] = mongo.NewInsertOneModel().SetDocument(doc)
 	}
 
 	// OPTIMIZATION: SetOrdered(false) enables parallel writes on the server side.
