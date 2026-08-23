@@ -64,8 +64,10 @@ func (r *Reporter) AddTableStat(stat TableStat) {
 }
 
 func (r *Reporter) Finalize(outputPath string, exitCode int) error {
+	// AUDIT FIX #30: mutate under the lock, then release it BEFORE file I/O —
+	// holding the mutex across disk writes blocked concurrent AddTableStat
+	// callers for the entire encode duration.
 	r.mu.Lock()
-	defer r.mu.Unlock()
 
 	r.report.CompletedAt = time.Now()
 	r.report.DurationSeconds = r.report.CompletedAt.Sub(r.report.StartedAt).Seconds()
@@ -96,8 +98,14 @@ func (r *Reporter) Finalize(outputPath string, exitCode int) error {
 		r.report.Status = "failed"
 	}
 
-	// Write to file
-	file, err := os.Create(outputPath)
+	// Snapshot for serialization outside the lock.
+	final := r.report
+	final.Tables = make([]TableStat, len(r.report.Tables))
+	copy(final.Tables, r.report.Tables)
+	r.mu.Unlock()
+
+	// Write to file (also 0600: reports may contain masked-but-identifying data)
+	file, err := os.OpenFile(outputPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0600)
 	if err != nil {
 		return fmt.Errorf("failed to create report file: %w", err)
 	}
@@ -105,5 +113,5 @@ func (r *Reporter) Finalize(outputPath string, exitCode int) error {
 
 	enc := json.NewEncoder(file)
 	enc.SetIndent("", "  ")
-	return enc.Encode(r.report)
+	return enc.Encode(final)
 }
