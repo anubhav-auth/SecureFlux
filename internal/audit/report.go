@@ -2,6 +2,7 @@ package audit
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"time"
 
@@ -9,8 +10,8 @@ import (
 )
 
 type Finding struct {
-	Resource     string      `json:"resource"`      // Renamed from 'Table' for v2 compatibility
-	Column       string      `json:"column"`        // Can be a column or a JSON field key
+	Resource     string      `json:"resource"` // Renamed from 'Table' for v2 compatibility
+	Column       string      `json:"column"`   // Can be a column or a JSON field key
 	Pattern      PatternType `json:"pattern"`
 	Occurrences  int64       `json:"occurrences"`
 	SampleFormat string      `json:"sample_format"` // e.g., "***@***.com"
@@ -23,12 +24,12 @@ type RiskSummary struct {
 }
 
 type Report struct {
-	ScannedAt       time.Time     `json:"scanned_at"`
-	Source          string        `json:"source"`
-	TablesScanned   int           `json:"resources_scanned"` // Renamed json key
-	RowsScanned     int64         `json:"rows_scanned"`
-	Findings        []*Finding    `json:"findings"`
-	RiskSummary     RiskSummary   `json:"risk_summary"`
+	ScannedAt       time.Time   `json:"scanned_at"`
+	Source          string      `json:"source"`
+	TablesScanned   int         `json:"resources_scanned"` // Renamed json key
+	RowsScanned     int64       `json:"rows_scanned"`
+	Findings        []*Finding  `json:"findings"`
+	RiskSummary     RiskSummary `json:"risk_summary"`
 	findingsTracker map[string]*Finding
 }
 
@@ -47,7 +48,7 @@ func NewReport(sourceDSN string) *Report {
 func (r *Report) AddFinding(resource, col string, pattern PatternType) {
 	// Create a unique key for aggregation
 	key := resource + "|" + col + "|" + string(pattern)
-	
+
 	if f, exists := r.findingsTracker[key]; exists {
 		f.Occurrences++
 	} else {
@@ -83,7 +84,7 @@ func (r *Report) WriteToFile(path string) error {
 	// AUDIT FIX #20: 0600 — os.Create defaults to world-readable 0666.
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0600)
 	if err != nil {
-		return err
+		return fmt.Errorf("creating report file: %w", err)
 	}
 	defer f.Close()
 

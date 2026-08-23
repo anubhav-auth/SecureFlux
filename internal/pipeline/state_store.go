@@ -3,6 +3,7 @@ package pipeline
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"sync"
 	"time"
@@ -31,9 +32,9 @@ type FileStateStore struct {
 	path  string
 	mu    sync.RWMutex
 	state *types.MigrationState
-	dirty bool           // FIX #1: track if in-memory state has unflushed changes
-	done  chan struct{}   // signals the flusher goroutine to stop
-	once  sync.Once      // ensures StopFlusher is idempotent
+	dirty bool          // FIX #1: track if in-memory state has unflushed changes
+	done  chan struct{} // signals the flusher goroutine to stop
+	once  sync.Once     // ensures StopFlusher is idempotent
 }
 
 func NewFileStateStore(path string) *FileStateStore {
@@ -82,7 +83,7 @@ func (f *FileStateStore) flushIfDirty() error {
 	}
 
 	if err := f.writeToDiskLocked(); err != nil {
-		return err
+		return fmt.Errorf("flushing state to %s: %w", f.path, err)
 	}
 	f.dirty = false
 	return nil
@@ -97,12 +98,12 @@ func (f *FileStateStore) writeToDiskLocked() error {
 
 	data, err := json.MarshalIndent(f.state, "", "  ")
 	if err != nil {
-		return err
+		return fmt.Errorf("marshalling state: %w", err)
 	}
 	// Atomic write: write to temp file then rename to prevent corruption on crash
 	tmpPath := f.path + ".tmp"
 	if err := os.WriteFile(tmpPath, data, 0644); err != nil {
-		return err
+		return fmt.Errorf("marshalling state: %w", err)
 	}
 	return os.Rename(tmpPath, f.path)
 }
@@ -172,7 +173,7 @@ func (f *FileStateStore) UpdateResource(resource string, update func(*types.Reso
 	if f.state == nil {
 		// FIX: Use inline loading instead of calling f.Load() which would deadlock
 		if err := f.loadLocked(); err != nil {
-			return err
+			return fmt.Errorf("loading checkpoint state: %w", err)
 		}
 	}
 
@@ -220,12 +221,12 @@ func (f *FileStateStore) loadLocked() error {
 			}
 			return nil
 		}
-		return err
+		return fmt.Errorf("flushing state to %s: %w", f.path, err)
 	}
 
 	var state types.MigrationState
 	if err := json.Unmarshal(data, &state); err != nil {
-		return err
+		return fmt.Errorf("flushing state to %s: %w", f.path, err)
 	}
 	if state.Resources == nil {
 		state.Resources = make(map[string]types.ResourceState)

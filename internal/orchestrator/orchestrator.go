@@ -232,7 +232,7 @@ func Run(ctx context.Context, cfg *config.Config) error {
 		} else {
 			// Default behavior: validate the table already exists
 			if err := dest.ValidateResource(prepCtx, resName, nil); err != nil {
-				return err
+				return fmt.Errorf("validating destination table %s: %w", resName, err)
 			}
 		}
 		return nil
@@ -395,7 +395,7 @@ func Run(ctx context.Context, cfg *config.Config) error {
 
 		if err != nil {
 			log.Error().Err(err).Str("resource", resourceName).Msg("Migration failed for resource")
-			return err
+			return fmt.Errorf("executing resource %s: %w", resourceName, err)
 		}
 		return nil
 	}
