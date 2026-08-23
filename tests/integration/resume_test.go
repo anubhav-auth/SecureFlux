@@ -135,17 +135,30 @@ func TestMigrationResume_MongoToMongo(t *testing.T) {
 
 	_ = os.Remove(stateFile)
 
-	// 1. Setup Source with 500 rows (Mongo is slower to seed in CI sometimes)
+	// 1. Setup Source with 100K docs. The interrupt must reliably land
+	// MID-MIGRATION: mongo->mongo copies ~100K+ docs/sec, so smaller sets
+	// (500/5000) finished entirely inside the 500ms cancel window and the
+	// "interrupted" premise never engaged.
 	ctx := context.Background()
 	client, _ := mongo.Connect(ctx, options.Client().ApplyURI(srcDSN))
 	db := client.Database("test_db")
 	_ = db.Collection("resume_test").Drop(ctx)
-	
-	var docs []interface{}
-	for i := 1; i <= 500; i++ {
-		docs = append(docs, bson.M{"_id": i, "val": fmt.Sprintf("Doc %d", i)})
+
+	const totalDocs = 100000
+	coll := db.Collection("resume_test")
+	batch := make([]interface{}, 0, 10000)
+	for i := 1; i <= totalDocs; i++ {
+		batch = append(batch, bson.M{"_id": i, "val": fmt.Sprintf("Doc %d", i)})
+		if len(batch) == 10000 {
+			_, err := coll.InsertMany(ctx, batch)
+			require.NoError(t, err)
+			batch = batch[:0]
+		}
 	}
-	db.Collection("resume_test").InsertMany(ctx, docs)
+	if len(batch) > 0 {
+		_, err := coll.InsertMany(ctx, batch)
+		require.NoError(t, err)
+	}
 	client.Disconnect(ctx)
 
 	// Setup Dest
@@ -182,7 +195,7 @@ func TestMigrationResume_MongoToMongo(t *testing.T) {
 	dClient.Disconnect(ctx)
 
 	assert.Greater(t, count, int64(0), "Some docs should have been migrated")
-	assert.Less(t, count, int64(500), "Migration should have been interrupted")
+	assert.Less(t, count, int64(totalDocs), "Migration should have been interrupted")
 
 	// 3. Resume
 	err := orchestrator.Run(context.Background(), cfg)
@@ -193,5 +206,5 @@ func TestMigrationResume_MongoToMongo(t *testing.T) {
 	count, _ = dClient.Database("dest_db").Collection("resume_test").CountDocuments(ctx, bson.D{})
 	dClient.Disconnect(ctx)
 
-	assert.Equal(t, int64(500), count, "All 500 docs should be present after resume")
+	assert.Equal(t, int64(totalDocs), count, "All docs should be present after resume")
 }

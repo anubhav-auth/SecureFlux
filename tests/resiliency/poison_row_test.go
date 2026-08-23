@@ -44,22 +44,12 @@ func runPoisonTest(t *testing.T, srcType, srcDSN, destType, destDSN string) {
 		})
 	}
 
-	threshold := 0.5
-	// MongoDB Destination: Lacks atomic rollback.
-	// 1. Batch writes 9 good rows, fails on 1 poison row.
-	// 2. Fallback tries writing 9 good rows AGAIN -> Duplicate Key Errors.
-	// 3. System counts 10 failures (1 real + 9 false positives).
-	// We allow high threshold and verify data state manually.
-	if destType == "mongodb" {
-		threshold = 1.0
-	}
-
 	cfg := &config.Config{
 		SourceDSN:      srcDSN,
 		DestDSN:        destDSN,
 		BatchSize:      10, 
 		Workers:        1,
-		ErrorThreshold: threshold,
+		ErrorThreshold: 0.5,
 		DLQPath:        dlqPath,
 		OutputPath:     filepath.Join(tempDir, "report.json"),
 		Tables:         config.TableFilter{Include: []string{"poison_users"}},
@@ -73,13 +63,9 @@ func runPoisonTest(t *testing.T, srcType, srcDSN, destType, destDSN string) {
 	// Verify Data: 10 rows total (1 pre-existing + 9 migrated)
 	verifyRowCount(t, destType, destDSN, "poison_users", 10)
 	
-	// Verify DLQ: At least 1 error (the poison row). 
-	// Mongo might have 10 lines (1 real + 9 dupes).
-	if destType == "mongodb" {
-		verifyDLQCount(t, dlqPath, 10)
-	} else {
-		verifyDLQCount(t, dlqPath, 1)
-	}
+	// Verify DLQ: Duplicate key violations are treated as idempotent skips,
+	// not poison rows. DLQ should be empty.
+	verifyDLQCount(t, dlqPath, 0)
 }
 
 func setupPoisonData(t *testing.T, dbType, dsn, table string, isSource bool) {
