@@ -4,9 +4,29 @@ package convert
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
+
+// lenRe extracts a length suffix like "(255)" from a type name, tolerating
+// internal whitespace such as "VARCHAR ( 1024 )".
+var lenRe = regexp.MustCompile(`\(\s*(\d+)\s*\)`)
+
+// extractLength returns the declared length of a type such as
+// "VARCHAR(120)" or "CHARACTER VARYING(64)", or -1 if absent.
+func extractLength(t string) int {
+	m := lenRe.FindStringSubmatch(strings.ToUpper(t))
+	if m == nil {
+		return -1
+	}
+	n, err := strconv.Atoi(m[1])
+	if err != nil || n <= 0 {
+		return -1
+	}
+	return n
+}
 
 // --- PostgreSQL -> MySQL ---
 
@@ -18,6 +38,16 @@ func mapPostgresToMySQL(pgType string) (string, error) {
 		return "LONGTEXT", nil // Flatten arrays to JSON string
 	}
 
+	// AUDIT FIX #21: preserve declared VARCHAR lengths. This must run before
+	// the exact-match switch, which cannot catch parameterized names like
+	// VARCHAR(120). Bare VARCHAR widens to TEXT rather than truncating.
+	if strings.HasPrefix(pgType, "VARCHAR") || strings.HasPrefix(pgType, "CHARACTER VARYING") {
+		if n := extractLength(pgType); n > 0 {
+			return fmt.Sprintf("VARCHAR(%d)", n), nil
+		}
+		return "TEXT", nil
+	}
+
 	switch pgType {
 	case "INTEGER", "INT4", "INT":
 		return "INT", nil
@@ -27,8 +57,6 @@ func mapPostgresToMySQL(pgType string) (string, error) {
 		return "SMALLINT", nil
 	case "SERIAL", "BIGSERIAL":
 		return "BIGINT", nil // Auto-increment handled by dest definition usually
-	case "VARCHAR", "CHARACTER VARYING":
-		return "VARCHAR(255)", nil // Length often lost in generic map, default safe
 	case "TEXT":
 		return "LONGTEXT", nil
 	case "BOOLEAN", "BOOL":
