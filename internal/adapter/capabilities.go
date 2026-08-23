@@ -60,10 +60,6 @@ func (m *CapabilityMatcher) MatchCapabilities(src SourceCapabilities, dest Desti
 	return report
 }
 
-// RequiresDependencyResolution determines if complex sorting is needed.
-func (m *CapabilityMatcher) RequiresDependencyResolution(src SourceCapabilities) bool {
-	return src.HasDependencies
-}
 
 // SupportsTransactionalWrites checks if the destination can handle safe batch writes.
 func (m *CapabilityMatcher) SupportsTransactionalWrites(dest DestinationCapabilities) bool {
