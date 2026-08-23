@@ -34,9 +34,7 @@ var mysqlCaps = adapter.SourceCapabilities{
 	StreamsOrdered:       true,
 }
 
-func init() {
-	adapter.RegisterSource("mysql", "MySQL", mysqlCaps, NewMySQLSourceFactory)
-}
+// AUDIT FIX #4: registration removed — the single init() lives in adapter.go.
 
 func NewMySQLSourceFactory(cfg adapter.AdapterConfig) (adapter.SourceAdapter, error) {
 	src := &MySQLSource{

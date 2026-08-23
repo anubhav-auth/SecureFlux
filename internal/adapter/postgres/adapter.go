@@ -11,7 +11,10 @@ func init() {
 		HasSchema:            true,
 		HasDependencies:      true,
 		SupportsCursors:      true,
-		SupportsParallelRead: false,
+		// AUDIT FIX #4: single source of truth. The pool-backed source
+		// supports parallel reads (source.go postgresCaps); the old inline
+		// false here contradicted it depending on import order.
+		SupportsParallelRead: true,
 		SupportsFilters:      true,
 		StreamsOrdered:       true,
 	}

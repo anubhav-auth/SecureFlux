@@ -29,9 +29,7 @@ var sqliteCaps = adapter.SourceCapabilities{
 	StreamsOrdered:       true,
 }
 
-func init() {
-	adapter.RegisterSource("sqlite", "SQLite", sqliteCaps, NewSQLiteSourceFactory)
-}
+// AUDIT FIX #4: registration removed — the single init() lives in adapter.go.
 
 func NewSQLiteSourceFactory(cfg adapter.AdapterConfig) (adapter.SourceAdapter, error) {
 	src := &SQLiteSource{}

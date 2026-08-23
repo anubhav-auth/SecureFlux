@@ -35,9 +35,7 @@ var mongoCaps = adapter.SourceCapabilities{
 	StreamsOrdered:       true,
 }
 
-func init() {
-	adapter.RegisterSource("mongodb", "MongoDB", mongoCaps, NewMongoDBSourceFactory)
-}
+// AUDIT FIX #4: registration removed — the single init() lives in adapter.go.
 
 func NewMongoDBSourceFactory(cfg adapter.AdapterConfig) (adapter.SourceAdapter, error) {
 	src := &MongoDBSource{

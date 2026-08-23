@@ -40,15 +40,8 @@ var postgresCaps = adapter.SourceCapabilities{
 	StreamsOrdered:       true,
 }
 
-func init() {
-	adapter.RegisterSource("postgres", "PostgreSQL", postgresCaps, func(cfg adapter.AdapterConfig) (adapter.SourceAdapter, error) {
-		src := NewPostgresSource()
-		if val, ok := cfg.Options["allow_insecure"]; ok && val == "true" {
-			src.allowInsecure = true
-		}
-		return src, src.Connect(context.Background(), cfg)
-	})
-}
+// AUDIT FIX #4: registration removed — the single init() lives in adapter.go.
+// Duplicate registration here made effective capabilities depend on import order.
 
 func (p *PostgresSource) Capabilities() adapter.SourceCapabilities {
 	return postgresCaps
