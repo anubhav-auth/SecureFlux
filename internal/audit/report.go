@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"os"
 	"time"
+
+	"github.com/anubhav-auth/synq/internal/dsn"
 )
 
 type Finding struct {
@@ -31,9 +33,11 @@ type Report struct {
 }
 
 func NewReport(sourceDSN string) *Report {
+	// AUDIT FIX #19: sanitize at the API boundary so a raw DSN can never
+	// reach the serialized report, even if a caller forgets to mask.
 	return &Report{
 		ScannedAt:       time.Now(),
-		Source:          sourceDSN,
+		Source:          dsn.Mask(sourceDSN),
 		Findings:        make([]*Finding, 0),
 		findingsTracker: make(map[string]*Finding),
 	}
@@ -76,7 +80,8 @@ func (r *Report) Finalize() {
 
 func (r *Report) WriteToFile(path string) error {
 	r.Finalize()
-	f, err := os.Create(path)
+	// AUDIT FIX #20: 0600 — os.Create defaults to world-readable 0666.
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0600)
 	if err != nil {
 		return err
 	}

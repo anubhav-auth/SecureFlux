@@ -6,6 +6,7 @@ import (
 
 	"github.com/anubhav-auth/synq/internal/adapter"
 	"github.com/anubhav-auth/synq/internal/audit"
+	"github.com/anubhav-auth/synq/internal/dsn"
 	"github.com/rs/zerolog/log"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
@@ -67,6 +68,8 @@ func init() {
 	auditCmd.Flags().Bool("allow-insecure", false, "Allow non-TLS database connections")
 }
 
-func maskDSN(dsn string) string {
-	return "[REDACTED]"
+// AUDIT FIX #32: delegates to dsn.Mask, which hides credentials while
+// keeping scheme/host/db visible (the old no-op always returned "[REDACTED]").
+func maskDSN(raw string) string {
+	return dsn.Mask(raw)
 }

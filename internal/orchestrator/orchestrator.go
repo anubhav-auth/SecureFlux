@@ -11,6 +11,7 @@ import (
 	"github.com/anubhav-auth/synq/internal/adapter"
 	"github.com/anubhav-auth/synq/internal/config"
 	"github.com/anubhav-auth/synq/internal/dlq"
+	"github.com/anubhav-auth/synq/internal/dsn"
 	"github.com/anubhav-auth/synq/internal/pipeline"
 	"github.com/anubhav-auth/synq/internal/reporter"
 	"github.com/anubhav-auth/synq/internal/strategy"
@@ -471,4 +472,5 @@ func filterTables(allTables []string, filter config.TableFilter) []string {
 	return selected
 }
 
-func maskDSN(dsn string) string { return "[REDACTED]" }
+// AUDIT FIX #32: real credential masking (was a no-op returning "[REDACTED]").
+func maskDSN(raw string) string { return dsn.Mask(raw) }
