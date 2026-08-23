@@ -26,6 +26,25 @@ The suite performs a **Full Mesh Matrix Validation** (N×N), ensuring every supp
 
 -   **CLI Entrypoints:** Ensures the built binary correctly parses flags, loads plugins, and executes commands (`version`, `adapters`, `validate`).
 
+-   **Checkpoint & Resume:** Interrupts a migration mid-flight (context cancellation), verifies partial progress plus checkpoint state, then resumes and validates that the destination ends up complete — with zero duplicates or data loss. Covered by:
+    - `TestMigrationResume_SQLiteToSQLite` (5,000 rows; cancel at 100ms; resumes from last PK)
+    - `TestMigrationResume_MongoToMongo` (100,000 docs; cancel at 500ms lands mid-migration)
+    - `TestMySQLResumeWithKeyset` (keyset-paginated resume from ID 50)
+
+### Latest Run Status (2026-08-23)
+
+| Suite | Tests | Status |
+|---|---|---|
+| Full Mesh Migration matrix | 12/12 paths | ✅ PASS |
+| Auto-create schema | 3/3 | ✅ PASS |
+| CLI entrypoints | 3/3 | ✅ PASS |
+| Keyset pagination + resume | 2/2 | ✅ PASS |
+| Migration resume (SQLite, Mongo) | 2/2 | ✅ PASS |
+| Orchestrator FK prep / parallel reads / tree seeder | 3/3 | ✅ PASS |
+
+> Resume tests are timing-sensitive; run them repeatedly to catch races:
+> `go test -run TestMigrationResume -count=5 -v ./tests/integration`
+
 🚀 Running the Tests
 --------------------
 
@@ -72,6 +91,8 @@ go test -v ./tests/integration -run TestFullMeshMigration/postgres_to_mongodb
 -   **`cli_entrypoint_test.go`**: Compiles the binary on the fly and tests CLI commands (`version`, `adapters`, `validate`) to ensure the user interface works as expected.
 
 -   **`seeder.go`**: A database-agnostic seeding utility that handles DDL creation and data insertion for all supported dialects (PostgreSQL, MySQL, SQLite, MongoDB).
+
+-   **`resume_test.go`**: Stop-and-resume tests. Cancels a migration mid-flight via context cancellation, asserts partial progress + checkpoint state, then resumes and verifies full data completeness with no duplicates.
 
 🛠️ Environment Details
 -----------------------

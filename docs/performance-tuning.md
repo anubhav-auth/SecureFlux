@@ -17,12 +17,13 @@ Synq v2 is designed for high-throughput database migrations. This guide explains
 * **Tuning:**
     * **CPU Bound:** Set to `NumCPU()`.
     * **IO Bound (Network/Disk):** Set to `NumCPU() * 2` or `NumCPU() * 4`.
-    * **Limitations:** SQLite requires `workers: 1` to avoid `database is locked` errors.
+    * **Limitations:** For SQLite destinations, `workers: 1` is still recommended. Synq now auto-configures every pooled SQLite connection with WAL, `synchronous=NORMAL` and a 5s `busy_timeout` via DSN pragmas, and caps the writer pool at 4 — so concurrent fallback writers can no longer trigger instant `SQLITE_BUSY` errors.
 
 ### 3. Connection Pooling
 Synq maintains connection pools for destination databases to support concurrent workers.
 * **MySQL:** Set via `adapter_options` -> `max_conns`. Defaults to 25.
 * **PostgreSQL:** Uses `pgxpool`. Size scales automatically but can be constrained via connection string parameters (e.g., `?pool_max_conns=20`).
+* **SQLite:** Writer pool capped at 4 (`SetMaxOpenConns(4)`); per-connection pragmas applied automatically via DSN (`_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(5000)`).
 
 ## Optimization Scenarios
 
@@ -67,10 +68,22 @@ settings:
 Troubleshooting Performance
 ---------------------------
 
-1.  **"database is locked" (SQLite):** Set `workers: 1`.
+1.  **"database is locked" (SQLite):** Should no longer occur — Synq applies WAL + 5s `busy_timeout` on every connection automatically. If you still see it, set `workers: 1`.
 
 2.  **High Memory / OOM:** Reduce `batch_size`.
 
 3.  **Slow Throughput:** Check network latency. Increase `batch_size` to amortize round-trip time.
 
 4.  **Connection Errors:** Check database `max_connections` vs Synq `workers`.
+
+Reference Throughput (2026-08-23 full-mesh run, ~302K rows)
+-----------------------------------------------------------
+
+| Destination | Typical range | Best lane |
+|---|---|---|
+| PostgreSQL | 136K – 334K rows/sec | mysql → postgres (333K) |
+| MongoDB | 128K – 336K rows/sec | mysql → mongodb (336K) |
+| MySQL | 70K – 193K rows/sec | postgres → mysql (193K) |
+| SQLite | 56K – 70K rows/sec | sqlite → mysql (70K) |
+
+Full data: [BENCHMARKS.md](../BENCHMARKS.md).

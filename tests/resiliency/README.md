@@ -16,14 +16,16 @@ All tests in this suite run against a **Full Mesh** of supported adapters. Every
 ## 📂 Test Scenarios
 
 ### 1. Partial Failure (`poison_row_test.go`)
-**Scenario:** A batch contains 10 rows, but one of them is "poison" (e.g., a Duplicate Key collision).
-- **Goal:** Verify **Failure Isolation**.
+**Scenario:** The destination already contains a row (e.g., `id=5`) that collides with incoming source data.
+- **Goal:** Verify **Failure Isolation** and **Idempotent Resume**.
 - **Expectation:**
-  - The batch fails initially.
+  - The batch fails initially on the duplicate key.
   - The system falls back to row-by-row processing.
-  - **9 Valid Rows** are successfully migrated.
-  - **1 Poison Row** is captured in the Dead Letter Queue (DLQ).
+  - **Duplicate-key violations are skipped idempotently** — they are treated as "already migrated" during resume catch-up, not as poison rows. They do not count toward the error threshold and are not written to the DLQ.
+  - All 10 rows are present in the destination afterwards; the DLQ stays empty.
   - The process exits with success (0), not a crash.
+
+> **Note:** Earlier versions wrote duplicate keys to the DLQ (expected 1–10 lines). Since resume idempotency was introduced, duplicates are silently skipped and `verifyDLQCount` expects 0 for all destinations, including MongoDB.
 
 ### 2. Atomicity & Rollback (`transaction_rollback_test.go`)
 **Scenario:** A batch contains a row that violates a schema constraint (e.g., `VARCHAR(5)` limit or MongoDB Schema Validation) mid-way through the batch.
@@ -53,6 +55,15 @@ All tests in this suite run against a **Full Mesh** of supported adapters. Every
   - The process exits cleanly (status code 0 or handled status 1), indicating a controlled stop rather than a hard crash.
 
 ## 🚀 Running the Tests
+
+### Latest Run Status (2026-08-23)
+
+| Scenario | Paths | Status |
+|---|---|---|
+| Network Interrupt Matrix | 12/12 | ✅ PASS |
+| Poison Row Matrix | 12/12 | ✅ PASS |
+| Graceful Shutdown (SIGTERM) | 1/1 | ✅ PASS |
+| Transaction Rollback Matrix | 12/12 | ✅ PASS |
 
 ### Prerequisites
 * **Docker & Docker Compose**: Required for Postgres, MySQL, and MongoDB.

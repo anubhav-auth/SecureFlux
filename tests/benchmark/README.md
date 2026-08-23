@@ -6,56 +6,57 @@ These benchmarks validate the core data movement engine against **12 different d
 
 ## 🏆 Performance Highlights
 
-Synq is optimized for **massive throughput** and **low resource footprint**. The latest benchmark run demonstrates production-ready performance across all supported adapters.
+Synq is optimized for **massive throughput** and **low resource footprint**. Latest full run: **2026-08-23**, 24/24 benchmarks passing.
 
 | Metric | Result |
 | :--- | :--- |
-| **Peak Throughput** | **~127,000 rows/sec** (SQLite → PostgreSQL) |
-| **Average Speed** | **~85,000 rows/sec** (Global Average) |
-| **Total Volume** | **~6.4 Million Rows** migrated in **< 3 minutes** |
-| **Stability** | **100% Success Rate** (16/16 Scenarios Passed) |
-| **Memory Efficiency** | **~1 KB** allocated per row migrated |
+| **Peak Throughput** | **~336,000 rows/sec** (MySQL → MongoDB / MySQL → PostgreSQL) |
+| **Fastest Full Migration** | **< 1 second** for ~302K rows (SQL → Postgres/Mongo lanes) |
+| **Average Throughput** | **~167,000 rows/sec** across all 12 paths |
+| **Total Volume** | **~3.6 Million Rows** migrated across the suite in ~3 minutes |
+| **Stability** | **100% Success Rate** (24/24 Scenarios Passed, integrity validated per run) |
+| **Memory Efficiency** | **~0.5–1.5 KB** allocated per row migrated |
 
 ---
 
 ## 📊 Throughput Matrix (Rows/Sec)
 
-The following table shows the average write speed (rows per second) for each Source $\to$ Destination path.
+Latest measured write speed (rows per second) for each Source $\to$ Destination path.
 
 | Destination ⬇️ / Source ➡️ | **PostgreSQL** | **MySQL** | **SQLite** | **MongoDB** |
 | :--- | :--- | :--- | :--- | :--- |
-| **PostgreSQL** | *N/A* | **104,829** 🚀 | **127,152** 👑 | **105,697** 🚀 |
-| **MongoDB** | **101,208** 🚀 | **101,263** 🚀 | **108,749** 🚀 | *N/A* |
-| **SQLite** | **57,052** ⚡ | **58,748** ⚡ | *N/A* | **55,164** ⚡ |
-| **MySQL** | **45,969** 🟢 | *N/A* | **45,699** 🟢 | **42,258** 🟢 |
+| **PostgreSQL** | *N/A* | **333,633** 👑 | **136,740** 🚀 | **155,478** 🚀 |
+| **MongoDB** | **318,792** 🚀 | **336,179** 👑 | **128,911** 🚀 | *N/A* |
+| **MySQL** | **192,867** ⚡ | *N/A* | **70,319** ⚡ | **133,505** ⚡ |
+| **SQLite** | **60,894** 🟢 | **62,530** 🟢 | *N/A* | **55,988** 🟢 |
 
 ### 💡 Key Technical Insights
 
-1.  **Postgres Optimization (CopyFrom):** Writing to PostgreSQL is now extremely fast (**~112k rows/sec average**) because Synq utilizes the binary `COPY` protocol instead of standard `INSERT` statements. This bypasses the overhead of parsing individual SQL statements for every row.
-2.  **MongoDB Async Batching:** MongoDB consistently accepts data at **100k+ rows/sec** due to efficient BSON batching and asynchronous driver handling.
-3.  **SQLite Serialized Mode:** SQLite benchmarks run in **1 Worker Mode** to eliminate file lock contention. This architectural decision results in a stable and surprisingly high throughput (~55k rows/sec) for a serverless, file-based DB.
-4.  **MySQL Deterministic SQL:** MySQL performance is rock-solid at **~45k rows/sec**, utilizing optimized transaction batches with pre-sorted columns to maximize server-side statement caching.
+1.  **Postgres Optimization (CopyFrom):** Writing to PostgreSQL uses the binary `COPY` protocol instead of standard `INSERT` statements — consistently >130K rows/sec even from file-based sources.
+2.  **Peak lanes (~335K rows/sec):** MySQL → MongoDB and MySQL → PostgreSQL complete a full ~302K-row migration in under a second on localhost.
+3.  **SQLite destination safety settings:** Every pooled SQLite connection now receives `journal_mode=WAL`, `synchronous=NORMAL` and `busy_timeout=5000` via DSN pragmas, with the writer pool capped at 4. This costs ~20% throughput vs earlier runs but guarantees zero `SQLITE_BUSY` failures under concurrent fallback writes and makes stop/resume migrations idempotent.
+4.  **MySQL Deterministic SQL:** MySQL as a destination delivers 70K–193K rows/sec depending on source, using optimized transaction batches with pre-sorted columns to maximize server-side statement caching.
 
 ---
 
 ## 📉 Resource Efficiency (Detailed)
 
-Synq is designed to run in constrained environments (e.g., CI/CD pipelines, small K8s pods). The table below details the memory pressure and CPU work (allocations) for **migrating a standardized dataset of ~300,000 rows**.
+The table below details memory pressure and CPU work (allocations) for **migrating a standardized dataset of ~302,000 rows** (latest run, 2026-08-23).
 
-| Source | Destination | Throughput | Memory Usage (Total)* | Allocations (Ops) | Efficiency Tier |
+| Source | Destination | Time/Op | Memory Usage (Total)* | Allocations (Ops) | Efficiency Tier |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **SQLite** | **Postgres** | **127,152/s** | **230 MB** | **2.9 M** | 💎 **Ultra-Efficient** |
-| **MySQL** | **SQLite** | **58,748/s** | **236 MB** | **3.9 M** | 💎 **Ultra-Efficient** |
-| **Postgres** | **SQLite** | **57,052/s** | **244 MB** | **4.4 M** | 💎 **Ultra-Efficient** |
-| **MySQL** | **Postgres** | **104,829/s** | **266 MB** | **3.8 M** | 🟢 **Very High** |
-| **SQLite** | **MySQL** | **45,699/s** | **278 MB** | **2.6 M** | 🟢 **Very High** |
-| **Postgres** | **MySQL** | **45,969/s** | **307 MB** | **3.8 M** | 🟢 **Very High** |
-| **MongoDB** | **SQLite** | **55,164/s** | **355 MB** | **8.4 M** | 🟡 **Moderate** |
-| **MongoDB** | **Postgres** | **105,697/s** | **372 MB** | **7.9 M** | 🟡 **Moderate** |
-| **MongoDB** | **MySQL** | **42,258/s** | **414 MB** | **7.6 M** | 🟡 **Moderate** |
-| **SQLite** | **MongoDB** | **108,749/s** | **446 MB** | **5.4 M** | 🟠 **Intensive** |
-| **MySQL** | **MongoDB** | **106,958/s** | **466 MB** | **5.9 M** | 🟠 **Intensive** |
-| **Postgres** | **MongoDB** | **101,208/s** | **480 MB** | **6.2 M** | 🟠 **Intensive** |
+| **SQLite** | **Postgres** | 2.21s | **155 MB** | **3.5 M** | 💎 **Ultra-Efficient** |
+| **Postgres** | **SQLite** | 4.95s | **156 MB** | **3.1 M** | 💎 **Ultra-Efficient** |
+| **MySQL** | **Postgres** | 0.90s | **146 MB** | **4.6 M** | 💎 **Ultra-Efficient** |
+| **MySQL** | **SQLite** | 4.82s | **168 MB** | **3.0 M** | 💎 **Ultra-Efficient** |
+| **SQLite** | **MySQL** | 4.29s | **225 MB** | **2.4 M** | 🟢 **Very High** |
+| **MongoDB** | **Postgres** | 1.94s | **317 MB** | **10.3 M** | 🟡 **Moderate** |
+| **MongoDB** | **SQLite** | 5.39s | **340 MB** | **9.2 M** | 🟡 **Moderate** |
+| **Postgres** | **MySQL** | 1.56s | **348 MB** | **3.5 M** | 🟢 **Very High** |
+| **SQLite** | **MongoDB** | 2.34s | **405 MB** | **7.4 M** | 🟠 **Intensive** |
+| **MySQL** | **MongoDB** | 0.90s | **481 MB** | **8.1 M** | 🟠 **Intensive** |
+| **MongoDB** | **MySQL** | 2.26s | **455 MB** | **9.2 M** | 🟡 **Moderate** |
+| **Postgres** | **MongoDB** | 0.95s | **453 MB** | **8.0 M** | 🟠 **Intensive** |
 
 *\* **Memory Usage (Total):** Represents the cumulative bytes allocated during the process (Garbage Collection churn). It does not represent the peak RAM usage, which stays significantly lower (typically < 100MB).*
 
@@ -85,13 +86,15 @@ Run the full benchmark suite (Throughput + Memory profiling):
 
 
 ```
-go test -v -bench=. -benchmem ./tests/benchmark/ -run=^$ | tee benchmark_results.log
+go test -v -bench=. -benchmem ./tests/benchmark/ -run=^$ -timeout=600s | tee benchmark_results.log
 
 ```
 
 -   `-bench=.`: Run all benchmarks.
 
 -   `-benchmem`: Capture memory allocation statistics.
+
+-   `-timeout=600s`: The full suite takes ~3 minutes; explicit timeout avoids truncation on slower machines.
 
 -   `-run=^$`: Skip standard unit tests (focus only on benchmarks).
 

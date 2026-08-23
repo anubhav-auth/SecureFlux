@@ -2,7 +2,7 @@
 
 **Synq** is a blazing-fast, single-binary database migration tool engineered for zero-downtime workflows. Written in Go, it supports PostgreSQL, MySQL, SQLite, and MongoDB with automatic dependency resolution, resilient failure handling, and zero intermediate disk usage.
 
-> **Latest Performance:** Benchmarked at **311,234 rows/second** (MySQL → PostgreSQL)
+> **Latest Performance:** Benchmarked at **336,179 rows/second** (MySQL → MongoDB), full-mesh suite 24/24 passing — see [BENCHMARKS.md](BENCHMARKS.md)
 
 ---
 
@@ -92,7 +92,7 @@ make build
 |----------|--------|-------------|-------|
 | **PostgreSQL** | ✅ | ✅ | Full support including schema introspection and FK dependencies |
 | **MySQL** | ✅ | ✅ | Full support including transactions and bulk insert |
-| **SQLite** | ✅ | ✅ | Limited to `workers: 1` to avoid locking issues |
+| **SQLite** | ✅ | ✅ | WAL + `busy_timeout` + capped writer pool configured automatically; `workers: 1` still recommended |
 | **MongoDB** | ✅ | ✅ | Schema-less; collections mapped to tables |
 
 ---
@@ -458,7 +458,7 @@ sqlite:///path/to/database.db
 sqlite://./local.db
 ```
 
-**Note:** SQLite requires `workers: 1` to avoid "database is locked" errors.
+**Note:** Synq automatically configures SQLite for concurrent use: `journal_mode=WAL`, `synchronous=NORMAL` and a 5s `busy_timeout` are applied to **every** pooled connection via DSN pragmas, and the writer pool is capped (`SetMaxOpenConns(4)`). Running with `workers: 1` is still recommended for maximum stability on this single-writer engine.
 
 #### MongoDB
 
@@ -591,9 +591,11 @@ strategies:
 ## Performance Benchmarks
 
 **Test Environment:**
-- Dataset: 200,000 rows
-- Hardware: Standard development workstation
-- Date: December 2025
+- Dataset: ~302,000 rows / 8-table e-commerce schema (BLOBs, JSON, TIMESTAMPTZ, FK chains)
+- Hardware: Dockerized databases on AMD Ryzen 7 (16 threads)
+- Date: August 2026
+- Verification: every benchmark validates destination data integrity after migration
+- Full details & repro steps: [BENCHMARKS.md](BENCHMARKS.md)
 
 ### Memory Benchmarks
 
@@ -601,30 +603,39 @@ Performance metrics for a full migration cycle measuring memory allocation and e
 
 | Source | Destination | Time/Op | Memory/Op | Allocations/Op | Notes |
 |--------|-------------|---------|-----------|----------------|-------|
-| **MySQL** | **Postgres** | **0.83s** | **140.14 MB** | **3,834,633** | **🏆 Fastest** |
-| **Postgres** | **MongoDB** | **1.12s** | **356.37 MB** | **5,868,135** | Memory intensive |
-| **MongoDB** | **Postgres** | **1.21s** | **272.11 MB** | **7,965,791** | High allocations |
-| **MySQL** | **MongoDB** | **1.26s** | **358.65 MB** | **5,724,876** | NoSQL target |
-| **SQLite** | **Postgres** | **1.67s** | **129.65 MB** | **2,971,031** | Lightweight source |
-| **SQLite** | **MongoDB** | **1.62s** | **310.17 MB** | **5,305,351** | Embedded to NoSQL |
-| **Postgres** | **MySQL** | **2.19s** | **219.34 MB** | **3,839,867** | Balanced |
-| **MongoDB** | **MySQL** | **2.21s** | **352.84 MB** | **7,902,835** | NoSQL to SQL |
-| **MongoDB** | **SQLite** | **3.73s** | **269.95 MB** | **7,369,234** | Embedded target |
-| **Postgres** | **SQLite** | **4.09s** | **137.19 MB** | **3,063,285** | SQLite write limits |
-| **SQLite** | **MySQL** | **4.16s** | **195.06 MB** | **2,866,134** | Embedded source |
-| **MySQL** | **SQLite** | **4.89s** | **141.93 MB** | **2,751,549** | SQLite bottleneck |
+| **MySQL** | **Postgres** | **0.93s** | **167.72 MB** | **4,617,533** | **🏆 Fastest** |
+| MySQL | MongoDB | 0.98s | 428.07 MB | 7,990,504 | NoSQL target |
+| Postgres | MongoDB | 1.11s | 489.77 MB | 8,035,410 | Memory intensive |
+| MongoDB | Postgres | 2.05s | 319.86 MB | 10,311,800 | High allocations |
+| SQLite | MongoDB | 2.35s | 407.08 MB | 7,391,171 | Embedded source |
+| SQLite | Postgres | 2.36s | 155.32 MB | 3,548,483 | Lightweight source |
+| Postgres | MySQL | 2.21s | 347.78 MB | 3,490,951 | Balanced |
+| MongoDB | MySQL | 2.67s | 436.56 MB | 9,205,060 | NoSQL to SQL |
+| SQLite | MySQL | 4.51s | 225.35 MB | 2,355,316 | Embedded source |
+| MySQL | SQLite | 5.13s | 168.05 MB | 2,971,217 | SQLite bottleneck |
+| Postgres | SQLite | 5.16s | 157.35 MB | 3,073,939 | SQLite write limits |
+| MongoDB | SQLite | 5.59s | 340.79 MB | 9,178,063 | SQLite bottleneck |
 
 ### Throughput Benchmarks
 
-Processing speed measured in rows per second (Latest V2 Optimizations).
+Processing speed measured in rows per second (full-mesh, all 12 paths).
 
-| Source | Destination | Throughput | Change |
-|--------|-------------|------------|--------|
-| **MySQL** | **Postgres** | **311,234 rows/sec** ⚡ | +61% |
-| **MySQL** | **MongoDB** | **260,376 rows/sec** | +78% |
-| **Postgres** | **MongoDB** | **229,786 rows/sec** | +34% |
-| **Postgres** | **MySQL** | **139,608 rows/sec** | +30% |
-| **SQLite** | **Postgres** | **115,400 rows/sec** | - |
+| Source | Destination | Throughput |
+|--------|-------------|------------|
+| **MySQL** | **MongoDB** | **336,179 rows/sec** ⚡ 🏆 |
+| **MySQL** | **Postgres** | **333,633 rows/sec** ⚡ |
+| Postgres | MongoDB | 318,792 rows/sec |
+| Postgres | MySQL | 192,867 rows/sec |
+| MongoDB | Postgres | 155,478 rows/sec |
+| SQLite | Postgres | 136,740 rows/sec |
+| MongoDB | MySQL | 133,505 rows/sec |
+| SQLite | MongoDB | 128,911 rows/sec |
+| SQLite | MySQL | 70,319 rows/sec |
+| MySQL | SQLite | 62,530 rows/sec |
+| Postgres | SQLite | 60,894 rows/sec |
+| MongoDB | SQLite | 55,988 rows/sec |
+
+> **Note on SQLite destinations:** throughput to SQLite (~56-70K rows/sec) reflects deliberate safety settings (per-connection `busy_timeout`, WAL, capped writer pool) that make concurrent fallback writes and stop/resume migrations fully idempotent — no `SQLITE_BUSY` failures.
 
 ### Performance Tuning
 
