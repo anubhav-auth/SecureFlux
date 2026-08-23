@@ -87,6 +87,12 @@ func Run(ctx context.Context, cfg *config.Config) error {
 	// State Management
 	stateStore := pipeline.NewFileStateStore(cfg.CheckpointPath)
 
+	// FIX: Eagerly load existing checkpoint so SnapshotResource can see
+	// previously-saved state during resume.
+	if _, err := stateStore.Load(); err != nil {
+		return fmt.Errorf("failed to load checkpoint: %w", err)
+	}
+
 	// --- Resource Discovery & Filtering ---
 	log.Info().Msg("Introspecting schema...")
 	resources, err := src.DiscoverResources(ctx)
@@ -371,6 +377,16 @@ func Run(ctx context.Context, cfg *config.Config) error {
 		}
 
 		close(done)
+
+		// QUIESCE BEFORE FINAL STATE WRITE: errChan is closed by the loader's
+		// closer goroutine only after ALL writer/fallback goroutines have
+		// finished and the final in-memory checkpoint was applied. Draining it
+		// guarantees the state flushed below includes every row committed up
+		// to cancellation — otherwise a mid-batch cancel persists a stale
+		// lastPK while newer rows are already in the destination, and resume
+		// re-reads them into unique-constraint violations.
+		for range errChan {
+		}
 
 		processed, failed := loader.GetStats()
 

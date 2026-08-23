@@ -36,30 +36,29 @@ func NewSQLiteDestinationFactory(cfg adapter.AdapterConfig) (adapter.Destination
 func (d *SQLiteDestination) Connect(ctx context.Context, cfg adapter.AdapterConfig) error {
 	dsn := strings.TrimPrefix(cfg.DSN, "sqlite://")
 
+	// FIXED: busy_timeout and synchronous are PER-CONNECTION settings. A one-shot
+	// PRAGMA on a single pooled connection does not cover the connections that
+	// database/sql spawns later for concurrent writers (main + fallback workers),
+	// causing instant SQLITE_BUSY errors. DSN-level pragmas are applied by the
+	// driver to EVERY new connection. Skip if the caller already supplied them
+	// (e.g., benchmark DSNs with explicit _pragma params).
+	if !strings.Contains(dsn, "_pragma=") {
+		sep := "?"
+		if strings.Contains(dsn, "?") {
+			sep = "&"
+		}
+		dsn += sep + "_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(5000)"
+	}
+
 	// FIXED: Use "sqlite" driver name for modernc.org/sqlite
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return fmt.Errorf("sqlite open failed: %w", err)
 	}
 
-	// OPTIMIZATION: Phase 26 Performance Tuning
-	// 1. WAL Mode: Allows concurrent readers and does not block writers as aggressively.
-	if _, err := db.ExecContext(ctx, "PRAGMA journal_mode=WAL;"); err != nil {
-		db.Close()
-		return fmt.Errorf("failed to set WAL mode: %w", err)
-	}
-
-	// 2. Synchronous Normal: Faster writes by relaxing fsync requirements.
-	if _, err := db.ExecContext(ctx, "PRAGMA synchronous=NORMAL;"); err != nil {
-		db.Close()
-		return fmt.Errorf("failed to set synchronous mode: %w", err)
-	}
-
-	// 3. Busy Timeout: Wait up to 5s for locks to clear (Phase 26 Concurrency Fix)
-	if _, err := db.ExecContext(ctx, "PRAGMA busy_timeout = 5000;"); err != nil {
-		db.Close()
-		return fmt.Errorf("failed to set busy_timeout: %w", err)
-	}
+	// Defense-in-depth: bound the connection pool so concurrent writers stay
+	// serialized enough for SQLite's single-writer model.
+	db.SetMaxOpenConns(4)
 
 	d.db = db
 	return nil

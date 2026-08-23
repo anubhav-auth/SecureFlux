@@ -4,6 +4,7 @@ package pipeline
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -19,6 +20,7 @@ type Loader struct {
 	errorLimit   float64
 	totalRows    atomic.Int64
 	failedRows   atomic.Int64
+	skippedRows  atomic.Int64 // rows skipped as already-present during resume catch-up
 	workers      int
 	writeSem     chan struct{} // Global concurrency limit
 	fallbackChan chan *types.GenericBatch
@@ -141,16 +143,20 @@ func (l *Loader) Start(ctx context.Context, input <-chan *types.GenericBatch) <-
 
 						// Update last successful PK (from last record in batch)
 						if len(batch.Records) > 0 {
-							l.lastPK.Store(batch.Records[len(batch.Records)-1].ID)
+							l.advanceLastPK(batch.Records[len(batch.Records)-1].ID)
+							// CHECKPOINT EVERY SUCCESSFUL BATCH: the previous
+							// every-10-batches checkpoint let committed writes
+							// land in the destination beyond the saved lastPK.
+							// On resume, those rows were re-read and violated
+							// unique constraints. checkpoint() is an in-memory
+							// update (disk flush is handled by the flusher), so
+							// per-batch cost is negligible.
+							l.checkpoint(batch.Resource)
 						}
 					}
 				}
 
 				batchCount++
-				// PERIODIC CHECKPOINT: Every 10 batches, update state store
-				if l.stateStore != nil && batchCount%10 == 0 {
-					l.checkpoint(batch.Resource)
-				}
 
 				if l.checkThreshold() {
 					err := fmt.Errorf("error threshold exceeded: %d failed", l.failedRows.Load())
@@ -194,6 +200,42 @@ func (l *Loader) Start(ctx context.Context, input <-chan *types.GenericBatch) <-
 	return errCh
 }
 
+// advanceLastPK stores id only if it is greater than the current cursor,
+// preventing concurrent out-of-order batch completions from regressing the
+// resume checkpoint below rows already committed to the destination.
+func (l *Loader) advanceLastPK(id interface{}) {
+	cur := l.lastPK.Load()
+	if cur == nil || lessPK(cur, id) {
+		l.lastPK.Store(id)
+	}
+}
+
+// lessPK reports whether a < b for comparable PK values. Non-comparable or
+// mixed-type values default to true (store), matching the previous behavior.
+func lessPK(a, b interface{}) bool {
+	switch av := a.(type) {
+	case int64:
+		switch bv := b.(type) {
+		case int64:
+			return av < bv
+		case float64:
+			return float64(av) < bv
+		}
+	case float64:
+		switch bv := b.(type) {
+		case float64:
+			return av < bv
+		case int64:
+			return av < float64(bv)
+		}
+	case string:
+		if bv, ok := b.(string); ok {
+			return av < bv
+		}
+	}
+	return true
+}
+
 func (l *Loader) checkpoint(resource string) {
 	if l.stateStore == nil {
 		return
@@ -212,6 +254,12 @@ func (l *Loader) checkpoint(resource string) {
 
 func (l *Loader) fallbackWorker(ctx context.Context, errCh chan<- error) {
 	for batch := range l.fallbackChan {
+		if ctx.Err() != nil {
+			// If the context is already cancelled (e.g. user SIGTERM, resource done),
+			// skip retrying — the writes would fail anyway and just inflate the
+			// failedRows counter, potentially triggering the error threshold.
+			break
+		}
 		if err := l.processFallback(ctx, batch); err != nil {
 			select {
 			case errCh <- err:
@@ -265,6 +313,14 @@ func (l *Loader) processFallback(ctx context.Context, batch *types.GenericBatch)
 				}
 
 				sRes, sErr := l.dest.WriteBatch(ctx, singleRecordBatch)
+				if isDuplicateKeyErr(sErr) {
+					// IDEMPOTENT RESUME: the row already exists in the
+					// destination (committed after the last checkpoint before
+					// an interruption). Re-writing it during catch-up is not a
+					// failure — skip it instead of poisoning failedRows/DLQ.
+					l.skippedRows.Add(1)
+					continue
+				}
 				if sErr != nil || (sRes != nil && sRes.RowsFailed > 0) {
 					l.failedRows.Add(1)
 
@@ -287,10 +343,20 @@ func (l *Loader) processFallback(ctx context.Context, batch *types.GenericBatch)
 					}
 				} else if sRes != nil {
 					l.totalRows.Add(sRes.RowsWritten)
+					l.advanceLastPK(record.ID)
+					l.checkpoint(batch.Resource)
 				}
 			}
 		} else if res != nil {
 			l.totalRows.Add(res.RowsWritten)
+			// RESUME SAFETY: rows committed by the fallback path must be
+			// reflected in the checkpoint, otherwise the next run re-reads
+			// them and trips unique constraints. The monotonic guard in
+			// advanceLastPK makes this safe for out-of-order completions.
+			if len(microChunk) > 0 {
+				l.advanceLastPK(microChunk[len(microChunk)-1].ID)
+				l.checkpoint(batch.Resource)
+			}
 		}
 	}
 	return nil
@@ -307,4 +373,19 @@ func (l *Loader) checkThreshold() bool {
 
 	rate := float64(failed) / float64(total)
 	return rate > l.errorLimit
+}
+
+// isDuplicateKeyErr reports whether err is a unique/PK constraint violation.
+// During resume catch-up, rows committed after the last checkpoint are
+// re-read from the source; writing them again must be treated as an
+// idempotent skip, not a pipeline failure.
+func isDuplicateKeyErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "unique constraint") ||
+		strings.Contains(msg, "duplicate key") ||
+		strings.Contains(msg, "duplicate entry") ||
+		strings.Contains(msg, "e11000 duplicate")
 }
