@@ -4,10 +4,10 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/anubhav-auth/synq/internal/adapter"
+	"github.com/anubhav-auth/synq/internal/config"
 	"github.com/anubhav-auth/synq/internal/planner"
 	"github.com/rs/zerolog/log"
 	"github.com/spf13/cobra"
@@ -58,7 +58,7 @@ var planCmd = &cobra.Command{
 		include, _ := cmd.Flags().GetStringSlice("include")
 		exclude, _ := cmd.Flags().GetStringSlice("exclude")
 
-		selectedNames := filterTablesForPlan(allTableNames, include, exclude)
+		selectedNames := config.FilterTables(allTableNames, config.TableFilter{Include: include, Exclude: exclude})
 		if len(selectedNames) == 0 {
 			fmt.Println("No tables matched the filter criteria.")
 			return
@@ -105,7 +105,7 @@ var planCmd = &cobra.Command{
 		fmt.Println("=====================")
 		fmt.Printf("Tables to Migrate:    %d\n", processedTables)
 		fmt.Printf("Total Row Count:      %d\n", report.TotalRows)
-		fmt.Printf("Average Row Size:     %s\n", formatBytesPlan(report.AvgRowSize))
+		fmt.Printf("Average Row Size:     %s\n", planner.FormatBytes(report.AvgRowSize))
 
 		fmt.Println("\nRecommended Configuration")
 		fmt.Println("-------------------------")
@@ -150,53 +150,4 @@ func init() {
 	planCmd.Flags().Int("workers", 0, "Number of workers to compare")
 }
 
-func filterTablesForPlan(allTables []string, include []string, exclude []string) []string {
-	var selected []string
-	if len(include) > 0 {
-		for _, table := range allTables {
-			matched := false
-			for _, pattern := range include {
-				if match, _ := filepath.Match(pattern, table); match {
-					matched = true
-					break
-				}
-			}
-			if matched {
-				selected = append(selected, table)
-			}
-		}
-	} else {
-		selected = allTables
-	}
 
-	if len(exclude) > 0 {
-		var finalSelection []string
-		for _, table := range selected {
-			excluded := false
-			for _, pattern := range exclude {
-				if match, _ := filepath.Match(pattern, table); match {
-					excluded = true
-					break
-				}
-			}
-			if !excluded {
-				finalSelection = append(finalSelection, table)
-			}
-		}
-		return finalSelection
-	}
-	return selected
-}
-
-func formatBytesPlan(b int64) string {
-	const unit = 1024
-	if b < unit {
-		return fmt.Sprintf("%d B", b)
-	}
-	div, exp := int64(unit), 0
-	for n := b / unit; n >= unit; n /= unit {
-		div *= unit
-		exp++
-	}
-	return fmt.Sprintf("%.1f %cB", float64(b)/float64(div), "KMGTPE"[exp])
-}

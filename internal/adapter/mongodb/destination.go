@@ -3,7 +3,6 @@ package mongodb
 import (
 	"context"
 	"fmt"
-	"strings"
 
 	"github.com/anubhav-auth/synq/internal/adapter"
 	"github.com/anubhav-auth/synq/internal/types"
@@ -30,28 +29,7 @@ func NewMongoDBDestinationFactory(cfg adapter.AdapterConfig) (adapter.Destinatio
 func (m *MongoDBDestination) Connect(ctx context.Context, cfg adapter.AdapterConfig) error {
 	clientOpts := options.Client().ApplyURI(cfg.DSN)
 
-	// OPTIMIZATION: Check config option first, then fallback to DSN parsing
-	if val, ok := cfg.Options["database"]; ok && val != "" {
-		m.database = val
-	} else {
-		// User's parsing logic for DSN
-		trimmed := strings.TrimPrefix(cfg.DSN, "mongodb://")
-		if strings.HasPrefix(cfg.DSN, "mongodb+srv://") {
-			trimmed = strings.TrimPrefix(cfg.DSN, "mongodb+srv://")
-		}
-		
-		slashIdx := strings.LastIndex(trimmed, "/")
-		if slashIdx == -1 {
-			// Default if not found
-			m.database = "test"
-		} else {
-			dbPart := trimmed[slashIdx+1:]
-			if qIdx := strings.Index(dbPart, "?"); qIdx != -1 {
-				dbPart = dbPart[:qIdx]
-			}
-			m.database = dbPart
-		}
-	}
+	m.database = ExtractDatabaseName(cfg.DSN, cfg.Options)
 
 	client, err := mongo.Connect(ctx, clientOpts)
 	if err != nil {
@@ -59,6 +37,9 @@ func (m *MongoDBDestination) Connect(ctx context.Context, cfg adapter.AdapterCon
 	}
 	
 	if err := client.Ping(ctx, nil); err != nil {
+		// AUDIT FIX #13: release the client's monitor goroutines; ctx may be
+		// cancelled so use a fresh background context (matches Close()).
+		_ = client.Disconnect(context.Background())
 		return fmt.Errorf("mongo ping failed: %w", err)
 	}
 	
@@ -103,20 +84,25 @@ func (m *MongoDBDestination) WriteBatch(ctx context.Context, batch types.Generic
 	models := make([]mongo.WriteModel, len(batch.Records))
 
 	for i, rec := range batch.Records {
-		// OPTIMIZATION: In-place modification of _id.
-		// Previous 'denormalizeData' allocated a new map for every record (O(N) allocs).
-		// Since rec.Data is owned by the batch and recycled after this call, 
-		// modifying it in-place is safe and avoids GC pressure.
-		if val, ok := rec.Data["_id"]; ok {
+		// AUDIT FIX: convert _id WITHOUT mutating the pooled batch map.
+		// The previous in-place string->ObjectID swap corrupted the batch on
+		// retry/DLQ paths and risked cross-batch contamination via pool reuse.
+		doc := rec.Data
+		if val, ok := doc["_id"]; ok {
 			if str, ok := val.(string); ok {
 				// Convert Hex string back to ObjectID for Mongo destination
 				if oid, err := primitive.ObjectIDFromHex(str); err == nil {
-					rec.Data["_id"] = oid
+					cp := make(map[string]interface{}, len(doc))
+					for k, v := range doc {
+						cp[k] = v
+					}
+					cp["_id"] = oid
+					doc = cp
 				}
 			}
 		}
 
-		models[i] = mongo.NewInsertOneModel().SetDocument(rec.Data)
+		models[i] = mongo.NewInsertOneModel().SetDocument(doc)
 	}
 
 	// OPTIMIZATION: SetOrdered(false) enables parallel writes on the server side.

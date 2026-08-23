@@ -20,6 +20,9 @@ import (
 type PostgresSource struct {
 	pool          *pgxpool.Pool
 	allowInsecure bool
+
+	// AUDIT FIX #14: terminal stream error capture (see StreamErrTracker).
+	adapter.StreamErrTracker
 }
 
 // Ensure interface compliance
@@ -31,6 +34,9 @@ func NewPostgresSource() *PostgresSource {
 
 // Capabilities definition for registration
 // FIX #2: SupportsParallelRead is now true since we use a connection pool.
+// pgUUIDOID is PostgreSQL's OID for the UUID type (used by sample decoding).
+const pgUUIDOID = 2950
+
 var postgresCaps = adapter.SourceCapabilities{
 	HasSchema:            true,
 	HasDependencies:      true,
@@ -40,22 +46,15 @@ var postgresCaps = adapter.SourceCapabilities{
 	StreamsOrdered:       true,
 }
 
-func init() {
-	adapter.RegisterSource("postgres", "PostgreSQL", postgresCaps, func(cfg adapter.AdapterConfig) (adapter.SourceAdapter, error) {
-		src := NewPostgresSource()
-		if val, ok := cfg.Options["allow_insecure"]; ok && val == "true" {
-			src.allowInsecure = true
-		}
-		return src, src.Connect(context.Background(), cfg)
-	})
-}
+// AUDIT FIX #4: registration removed — the single init() lives in adapter.go.
+// Duplicate registration here made effective capabilities depend on import order.
 
 func (p *PostgresSource) Capabilities() adapter.SourceCapabilities {
 	return postgresCaps
 }
 
 func (p *PostgresSource) Connect(ctx context.Context, cfg adapter.AdapterConfig) error {
-	if val, ok := cfg.Options["allow_insecure"]; ok && val == "true" {
+	if adapter.InsecureTLS(cfg.Options) {
 		p.allowInsecure = true
 	}
 
@@ -96,6 +95,9 @@ func (p *PostgresSource) Close() error {
 }
 
 func (p *PostgresSource) EstimateResourceSize(ctx context.Context, resource string) (*adapter.ResourceEstimate, error) {
+	if err := adapter.ValidateIdentifier(resource); err != nil {
+		return nil, fmt.Errorf("invalid resource name: %w", err)
+	}
 	// 1. Get row count
 	var count int64
 	query := fmt.Sprintf("SELECT COUNT(*) FROM \"%s\"", resource)
@@ -163,6 +165,9 @@ func (p *PostgresSource) EstimateResourceSize(ctx context.Context, resource stri
 		rowSize += int64(len(cols) * 128)
 		totalSize += rowSize
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating rows for %s: %w", resource, err)
+	}
 
 	avgSize := int64(0)
 	if sampledRows > 0 {
@@ -198,6 +203,9 @@ func (p *PostgresSource) DiscoverResources(ctx context.Context) ([]types.Resourc
 			Name: name,
 			Type: "table",
 		})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating rows: %w", err)
 	}
 	return resources, nil
 }
@@ -243,6 +251,9 @@ func (p *PostgresSource) GetResourceSchema(ctx context.Context, resource string)
 			IsPrimaryKey: isPk == "YES",
 		}
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating rows for %s: %w", resource, err)
+	}
 	return schema, nil
 }
 
@@ -283,10 +294,16 @@ func (p *PostgresSource) GetDependencies(ctx context.Context) ([]types.Dependenc
 			Type: "foreign_key",
 		})
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating rows: %w", err)
+	}
 	return deps, nil
 }
 
 func (p *PostgresSource) StreamBatches(ctx context.Context, resource string, batchSize int, lastPK interface{}) (<-chan *types.GenericBatch, error) {
+	if err := adapter.ValidateIdentifier(resource); err != nil {
+		return nil, fmt.Errorf("invalid resource name: %w", err)
+	}
 	out := make(chan *types.GenericBatch, 1)
 
 	// Determine PK column for resuming
@@ -309,6 +326,7 @@ func (p *PostgresSource) StreamBatches(ctx context.Context, resource string, bat
 		conn, err := p.pool.Acquire(ctx)
 		if err != nil {
 			log.Error().Err(err).Str("resource", resource).Msg("failed to acquire connection for stream")
+			p.SetStreamErr(err)
 			return
 		}
 		defer conn.Release()
@@ -316,6 +334,7 @@ func (p *PostgresSource) StreamBatches(ctx context.Context, resource string, bat
 		tx, err := conn.Begin(ctx)
 		if err != nil {
 			log.Error().Err(err).Msg("failed to begin transaction for stream")
+			p.SetStreamErr(err)
 			return
 		}
 		defer tx.Rollback(ctx)
@@ -324,19 +343,31 @@ func (p *PostgresSource) StreamBatches(ctx context.Context, resource string, bat
 		
 		var query string
 		if lastPK != nil && pkCol != "" {
+			if err := adapter.ValidateIdentifier(pkCol); err != nil {
+				log.Error().Err(err).Msgf("invalid pk column for %s", resource)
+				p.SetStreamErr(err)
+				return
+			}
 			// RESUME LOGIC: Start from last successful PK
 			query = fmt.Sprintf("DECLARE %s CURSOR FOR SELECT * FROM \"%s\" WHERE \"%s\" > $1 ORDER BY \"%s\" ASC", cursorName, resource, pkCol, pkCol)
 			if _, err := tx.Exec(ctx, query, lastPK); err != nil {
 				log.Error().Err(err).Msgf("failed to declare resumable cursor for %s", resource)
+				p.SetStreamErr(err)
 				return
 			}
 		} else {
 			query = fmt.Sprintf("DECLARE %s CURSOR FOR SELECT * FROM \"%s\"", cursorName, resource)
 			if pkCol != "" {
+				if err := adapter.ValidateIdentifier(pkCol); err != nil {
+					log.Error().Err(err).Msgf("invalid pk column for %s", resource)
+					p.SetStreamErr(err)
+					return
+				}
 				query += fmt.Sprintf(" ORDER BY \"%s\" ASC", pkCol)
 			}
 			if _, err := tx.Exec(ctx, query); err != nil {
 				log.Error().Err(err).Msgf("failed to declare cursor for %s", resource)
+				p.SetStreamErr(err)
 				return
 			}
 		}
@@ -357,6 +388,7 @@ func (p *PostgresSource) StreamBatches(ctx context.Context, resource string, bat
 			rows, err := tx.Query(ctx, fmt.Sprintf("FETCH FORWARD %d FROM %s", batchSize, cursorName))
 			if err != nil {
 				log.Error().Err(err).Msg("failed to fetch batch")
+				p.SetStreamErr(err)
 				return
 			}
 
@@ -385,6 +417,7 @@ func (p *PostgresSource) StreamBatches(ctx context.Context, resource string, bat
 				
 				if err := rows.Scan(scanArgs...); err != nil {
 					log.Error().Err(err).Msg("failed to scan row values")
+					p.SetStreamErr(err)
 					rows.Close()
 					return
 				}
@@ -395,7 +428,7 @@ func (p *PostgresSource) StreamBatches(ctx context.Context, resource string, bat
 					val := values[i]
 
 					// Normalize Postgres Types (UUID, etc.)
-					if fds[i].DataTypeOID == 2950 { // UUID OID
+					if fds[i].DataTypeOID == pgUUIDOID {
 						switch v := val.(type) {
 						case [16]uint8:
 							val = uuid.UUID(v).String()
@@ -425,6 +458,11 @@ func (p *PostgresSource) StreamBatches(ctx context.Context, resource string, bat
 						SourceTimestamp: batchTimestamp,
 					},
 				})
+			}
+			if err := rows.Err(); err != nil {
+				log.Error().Err(err).Msg("failed iterating rows; stream truncated")
+				p.SetStreamErr(err)
+				return
 			}
 			rows.Close()
 

@@ -1,16 +1,17 @@
 // internal/orchestrator/orchestrator.go
 package orchestrator
 
+
 import (
 	"context"
 	"fmt"
-	"path/filepath"
 	"sync"
 	"time"
 
 	"github.com/anubhav-auth/synq/internal/adapter"
 	"github.com/anubhav-auth/synq/internal/config"
 	"github.com/anubhav-auth/synq/internal/dlq"
+	"github.com/anubhav-auth/synq/internal/dsn"
 	"github.com/anubhav-auth/synq/internal/pipeline"
 	"github.com/anubhav-auth/synq/internal/reporter"
 	"github.com/anubhav-auth/synq/internal/strategy"
@@ -18,6 +19,15 @@ import (
 	"github.com/rs/zerolog/log"
 	"golang.org/x/sync/errgroup"
 )
+// Tuning bounds for parallel resource execution (AUDIT #31: previously magic numbers).
+const (
+	minResourceConcurrency = 1   // floor for cfg.Workers
+	maxResourceConcurrency = 10  // cap to prevent source connection explosion
+	minWriteLimit          = 20  // floor for global destination-write semaphore
+	writePerWorkerFactor   = 3   // writes allowed per resource worker
+	fetchBufferPerWorker   = 2   // buffered batches ahead of the transformer per worker
+)
+
 
 func Run(ctx context.Context, cfg *config.Config) error {
 	log.Info().Str("source", maskDSN(cfg.SourceDSN)).Str("dest", maskDSN(cfg.DestDSN)).Msg("Starting Synq Migration")
@@ -76,13 +86,6 @@ func Run(ctx context.Context, cfg *config.Config) error {
 
 	// State Management
 	stateStore := pipeline.NewFileStateStore(cfg.CheckpointPath)
-	migrationState, err := stateStore.Load()
-	if err != nil {
-		log.Warn().Err(err).Msg("Failed to load migration state, starting fresh")
-		migrationState = &types.MigrationState{
-			Resources: make(map[string]types.ResourceState),
-		}
-	}
 
 	// --- Resource Discovery & Filtering ---
 	log.Info().Msg("Introspecting schema...")
@@ -97,7 +100,7 @@ func Run(ctx context.Context, cfg *config.Config) error {
 		allTableNames[i] = r.Name
 	}
 
-	selectedNames := filterTables(allTableNames, cfg.Tables)
+	selectedNames := config.FilterTables(allTableNames, cfg.Tables)
 	if len(selectedNames) == 0 {
 		log.Warn().Msg("No tables matched the filter criteria.")
 		return nil
@@ -229,7 +232,7 @@ func Run(ctx context.Context, cfg *config.Config) error {
 		} else {
 			// Default behavior: validate the table already exists
 			if err := dest.ValidateResource(prepCtx, resName, nil); err != nil {
-				return err
+				return fmt.Errorf("validating destination table %s: %w", resName, err)
 			}
 		}
 		return nil
@@ -250,11 +253,11 @@ func Run(ctx context.Context, cfg *config.Config) error {
 		// FIX #14: Parallel with concurrency limit to avoid overwhelming the database
 		g, prepCtx := errgroup.WithContext(ctx)
 		concurrencyLimit := cfg.Workers
-		if concurrencyLimit < 1 {
-			concurrencyLimit = 4
+		if concurrencyLimit < minResourceConcurrency {
+			concurrencyLimit = minResourceConcurrency
 		}
-		if concurrencyLimit > 10 {
-			concurrencyLimit = 10 // Cap to prevent connection explosion
+		if concurrencyLimit > maxResourceConcurrency {
+			concurrencyLimit = maxResourceConcurrency // Cap to prevent connection explosion
 		}
 		g.SetLimit(concurrencyLimit)
 
@@ -273,9 +276,9 @@ func Run(ctx context.Context, cfg *config.Config) error {
 
 	// CONCURRENCY CONTROL: Global write semaphore prevents connection explosion (Issue #1)
 	// Decoupled from cfg.Workers to allow higher pipeline throughput if DB allows.
-	writeLimit := cfg.Workers * 3 // Sensible default: allow more writes than per-table workers
-	if writeLimit < 20 {
-		writeLimit = 20
+	writeLimit := cfg.Workers * writePerWorkerFactor
+	if writeLimit < minWriteLimit {
+		writeLimit = minWriteLimit
 	}
 
 	// FIX #15: SQLite strictly requires serialized writes to avoid BUSY errors
@@ -292,7 +295,9 @@ func Run(ctx context.Context, cfg *config.Config) error {
 	// ExecuteResource function to wrap pipeline logic (Now only streaming)
 	executeResource := func(resourceName string) error {
 		// Check if already completed
-		if rs, ok := migrationState.Resources[resourceName]; ok && rs.Status == types.StatusCompleted {
+		// FIX(audit#1): read via stateStore snapshot — the raw map is mutated
+		// concurrently by loader workers and cannot be read directly in parallel mode.
+		if rs, ok := stateStore.SnapshotResource(resourceName); ok && rs.Status == types.StatusCompleted {
 			log.Info().Str("resource", resourceName).Msg("Resource already completed, skipping")
 			return nil
 		}
@@ -301,7 +306,7 @@ func Run(ctx context.Context, cfg *config.Config) error {
 
 		// RESUME LOGIC: Get last successful PK
 		var lastPK interface{}
-		if rs, ok := migrationState.Resources[resourceName]; ok {
+		if rs, ok := stateStore.SnapshotResource(resourceName); ok {
 			lastPK = rs.LastPK
 			if lastPK != nil {
 				log.Info().Str("resource", resourceName).Interface("last_pk", lastPK).Msg("Resuming migration from checkpoint")
@@ -309,7 +314,7 @@ func Run(ctx context.Context, cfg *config.Config) error {
 		}
 
 		// OPTIMIZATION: Buffer size scaled by workers to hide latency (Issue #8)
-		fetchBuffer := cfg.Workers * 2
+		fetchBuffer := cfg.Workers * fetchBufferPerWorker
 		fetcher := pipeline.NewFetcher(src, cfg.BatchSize, fetchBuffer)
 		
 		// Use a cancellable context for this resource migration
@@ -355,7 +360,16 @@ func Run(ctx context.Context, cfg *config.Config) error {
 		case <-ctx.Done():
 			err = ctx.Err()
 		}
-		
+
+		// AUDIT FIX #14: a closed batch channel means "no more batches", not
+		// success. If the source producer failed mid-stream, fail this
+		// resource instead of silently treating it as fully migrated.
+		if err == nil {
+			if ferr := fetcher.Err(); ferr != nil {
+				err = fmt.Errorf("stream for %s ended early: %w", resourceName, ferr)
+			}
+		}
+
 		close(done)
 
 		processed, failed := loader.GetStats()
@@ -381,7 +395,7 @@ func Run(ctx context.Context, cfg *config.Config) error {
 
 		if err != nil {
 			log.Error().Err(err).Str("resource", resourceName).Msg("Migration failed for resource")
-			return err
+			return fmt.Errorf("executing resource %s: %w", resourceName, err)
 		}
 		return nil
 	}
@@ -429,42 +443,6 @@ func Run(ctx context.Context, cfg *config.Config) error {
 	return nil
 }
 
-func filterTables(allTables []string, filter config.TableFilter) []string {
-	var selected []string
-	if len(filter.Include) > 0 {
-		for _, table := range allTables {
-			matched := false
-			for _, pattern := range filter.Include {
-				if match, _ := filepath.Match(pattern, table); match {
-					matched = true
-					break
-				}
-			}
-			if matched {
-				selected = append(selected, table)
-			}
-		}
-	} else {
-		selected = allTables
-	}
 
-	if len(filter.Exclude) > 0 {
-		var finalSelection []string
-		for _, table := range selected {
-			excluded := false
-			for _, pattern := range filter.Exclude {
-				if match, _ := filepath.Match(pattern, table); match {
-					excluded = true
-					break
-				}
-			}
-			if !excluded {
-				finalSelection = append(finalSelection, table)
-			}
-		}
-		return finalSelection
-	}
-	return selected
-}
-
-func maskDSN(dsn string) string { return "[REDACTED]" }
+// AUDIT FIX #32: real credential masking (was a no-op returning "[REDACTED]").
+func maskDSN(raw string) string { return dsn.Mask(raw) }

@@ -101,6 +101,9 @@ func (d *SQLiteDestination) PrepareResource(ctx context.Context, resource string
 }
 
 func (d *SQLiteDestination) GetResourceSchema(ctx context.Context, resource string) (*types.Schema, error) {
+	if err := adapter.ValidateIdentifier(resource); err != nil {
+		return nil, fmt.Errorf("invalid resource name: %w", err)
+	}
 	rows, err := d.db.QueryContext(ctx, fmt.Sprintf("PRAGMA table_info(%q)", resource))
 	if err != nil {
 		return nil, err
@@ -126,6 +129,9 @@ func (d *SQLiteDestination) GetResourceSchema(ctx context.Context, resource stri
 			IsNullable:   notnull == 0,
 			IsPrimaryKey: pk > 0,
 		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating rows for %s: %w", resource, err)
 	}
 	return schema, nil
 }
@@ -163,6 +169,12 @@ func (d *SQLiteDestination) WriteBatch(ctx context.Context, batch types.GenericB
 		return &adapter.WriteResult{}, nil
 	}
 
+	// AUDIT FIX #3: table and column names are interpolated into the INSERT
+	// statement; reject anything that cannot be safely quoted.
+	if err := adapter.ValidateIdentifier(batch.Resource); err != nil {
+		return nil, fmt.Errorf("invalid resource name: %w", err)
+	}
+
 	// 1. Prepare Columns (Deterministic Order - Cached)
 	d.cacheMu.RLock()
 	cols, exists := d.colCache[batch.Resource]
@@ -175,6 +187,10 @@ func (d *SQLiteDestination) WriteBatch(ctx context.Context, batch types.GenericB
 			cols = append(cols, k)
 		}
 		sort.Strings(cols)
+
+		if err := adapter.ValidateColumns(cols); err != nil {
+			return nil, fmt.Errorf("invalid column names: %w", err)
+		}
 
 		d.cacheMu.Lock()
 		d.colCache[batch.Resource] = cols

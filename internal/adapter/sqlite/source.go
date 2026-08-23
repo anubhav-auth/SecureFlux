@@ -16,6 +16,9 @@ import (
 
 type SQLiteSource struct {
 	db *sql.DB
+
+	// AUDIT FIX #14: terminal stream error capture (see StreamErrTracker).
+	adapter.StreamErrTracker
 }
 
 var _ adapter.SourceAdapter = (*SQLiteSource)(nil)
@@ -29,9 +32,7 @@ var sqliteCaps = adapter.SourceCapabilities{
 	StreamsOrdered:       true,
 }
 
-func init() {
-	adapter.RegisterSource("sqlite", "SQLite", sqliteCaps, NewSQLiteSourceFactory)
-}
+// AUDIT FIX #4: registration removed — the single init() lives in adapter.go.
 
 func NewSQLiteSourceFactory(cfg adapter.AdapterConfig) (adapter.SourceAdapter, error) {
 	src := &SQLiteSource{}
@@ -68,6 +69,9 @@ func (s *SQLiteSource) Close() error {
 }
 
 func (s *SQLiteSource) EstimateResourceSize(ctx context.Context, resource string) (*adapter.ResourceEstimate, error) {
+	if err := adapter.ValidateIdentifier(resource); err != nil {
+		return nil, fmt.Errorf("invalid resource name: %w", err)
+	}
 	// 1. Get row count
 	var count int64
 	query := fmt.Sprintf("SELECT COUNT(*) FROM \"%s\"", resource)
@@ -133,6 +137,9 @@ func (s *SQLiteSource) EstimateResourceSize(ctx context.Context, resource string
 		rowSize += int64(len(cols) * 128)
 		totalSize += rowSize
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating rows for %s: %w", resource, err)
+	}
 
 	avgSize := int64(0)
 	if sampledRows > 0 {
@@ -161,10 +168,16 @@ func (s *SQLiteSource) DiscoverResources(ctx context.Context) ([]types.Resource,
 		}
 		resources = append(resources, types.Resource{Name: name, Type: "table"})
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating rows: %w", err)
+	}
 	return resources, nil
 }
 
 func (s *SQLiteSource) GetResourceSchema(ctx context.Context, resource string) (*types.Schema, error) {
+	if err := adapter.ValidateIdentifier(resource); err != nil {
+		return nil, fmt.Errorf("invalid resource name: %w", err)
+	}
 	query := fmt.Sprintf("PRAGMA table_info(\"%s\")", resource)
 	rows, err := s.db.QueryContext(ctx, query)
 	if err != nil {
@@ -192,6 +205,9 @@ func (s *SQLiteSource) GetResourceSchema(ctx context.Context, resource string) (
 			IsPrimaryKey: pk > 0,
 		}
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating rows for %s: %w", resource, err)
+	}
 	return schema, nil
 }
 
@@ -203,12 +219,16 @@ func (s *SQLiteSource) GetDependencies(ctx context.Context) ([]types.Dependency,
 
 	var deps []types.Dependency
 	for _, tbl := range tables {
+		if err := adapter.ValidateIdentifier(tbl.Name); err != nil {
+			continue
+		}
 		query := fmt.Sprintf("PRAGMA foreign_key_list(\"%s\")", tbl.Name)
 		rows, err := s.db.QueryContext(ctx, query)
 		if err != nil {
 			continue
 		}
-		defer rows.Close()
+		// AUDIT FIX #9: no defer here — rows are explicitly closed at the end
+		// of each iteration; a defer would accumulate until function return.
 		for rows.Next() {
 			var id, seq int
 			var table, from, to, onUpdate, onDelete, match string
@@ -223,12 +243,18 @@ func (s *SQLiteSource) GetDependencies(ctx context.Context) ([]types.Dependency,
 				})
 			}
 		}
+		if err := rows.Err(); err != nil {
+			return nil, fmt.Errorf("iterating rows: %w", err)
+		}
 		rows.Close()
 	}
 	return deps, nil
 }
 
 func (s *SQLiteSource) StreamBatches(ctx context.Context, resource string, batchSize int, lastPK interface{}) (<-chan *types.GenericBatch, error) {
+	if err := adapter.ValidateIdentifier(resource); err != nil {
+		return nil, fmt.Errorf("invalid resource name: %w", err)
+	}
 	out := make(chan *types.GenericBatch, 1)
 
 	// Determine PK column for resuming
@@ -249,6 +275,13 @@ func (s *SQLiteSource) StreamBatches(ctx context.Context, resource string, batch
 		var query string
 		var args []interface{}
 
+		if pkCol != "" {
+			if err := adapter.ValidateIdentifier(pkCol); err != nil {
+				log.Error().Err(err).Msgf("invalid pk column for %s", resource)
+				s.SetStreamErr(err)
+				return
+			}
+		}
 		if lastPK != nil && pkCol != "" {
 			// RESUME LOGIC: Keyset pagination
 			query = fmt.Sprintf("SELECT * FROM \"%s\" WHERE \"%s\" > ? ORDER BY \"%s\" ASC", resource, pkCol, pkCol)
@@ -263,6 +296,7 @@ func (s *SQLiteSource) StreamBatches(ctx context.Context, resource string, batch
 		rows, err := s.db.QueryContext(ctx, query, args...)
 		if err != nil {
 			log.Error().Err(err).Msg("failed to query table")
+			s.SetStreamErr(err)
 			return
 		}
 		defer rows.Close()
@@ -270,6 +304,7 @@ func (s *SQLiteSource) StreamBatches(ctx context.Context, resource string, batch
 		cols, err := rows.Columns()
 		if err != nil {
 			log.Error().Err(err).Msg("failed to get columns")
+			s.SetStreamErr(err)
 			return
 		}
 
@@ -286,6 +321,8 @@ func (s *SQLiteSource) StreamBatches(ctx context.Context, resource string, batch
 		for rows.Next() {
 			if err := rows.Scan(readPtrs...); err != nil {
 				log.Error().Err(err).Msg("failed to scan row")
+				s.SetStreamErr(err)
+				types.PutBatch(batch) // AUDIT FIX #24: recycle partial batch
 				return
 			}
 
@@ -315,6 +352,7 @@ func (s *SQLiteSource) StreamBatches(ctx context.Context, resource string, batch
 				select {
 				case out <- batch:
 				case <-ctx.Done():
+					types.PutBatch(batch) // AUDIT FIX #24
 					return
 				}
 				batch = types.GetBatch()
@@ -322,11 +360,18 @@ func (s *SQLiteSource) StreamBatches(ctx context.Context, resource string, batch
 				batch.BatchID = strconv.FormatInt(time.Now().UnixNano(), 10)
 			}
 		}
+		if err := rows.Err(); err != nil {
+			log.Error().Err(err).Msg("failed iterating rows; stream truncated")
+			s.SetStreamErr(err)
+			types.PutBatch(batch) // AUDIT FIX #24
+			return
+		}
 
 		if len(batch.Records) > 0 {
 			select {
 			case out <- batch:
 			case <-ctx.Done():
+				types.PutBatch(batch) // AUDIT FIX #24
 				return
 			}
 		} else {

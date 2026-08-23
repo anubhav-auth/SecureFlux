@@ -65,7 +65,7 @@ func (e *Estimator) Calculate() ConfigEstimate {
 	rawBytes := int64(est.Workers) * 8 * int64(est.BatchSize) * (e.AvgRowSize + 1024)
 	ramBytes := int64(256*1024*1024) + int64(float64(rawBytes)*2.5)
 
-	est.RequiredRAM = formatBytes(ramBytes)
+	est.RequiredRAM = FormatBytes(ramBytes)
 
 	// 4. CPU Requirement
 	est.RequiredCPU = est.Workers / 2
@@ -95,7 +95,7 @@ func (e *Estimator) Calculate() ConfigEstimate {
 	return est
 }
 
-func formatBytes(b int64) string {
+func FormatBytes(b int64) string {
 	const unit = 1024
 	if b < unit {
 		return fmt.Sprintf("%d B", b)

@@ -75,17 +75,30 @@ func setupLogger(level string) {
 }
 
 func bindFlags(cmd *cobra.Command) {
-	viper.BindPFlag("source", cmd.Flags().Lookup("source"))
-	viper.BindPFlag("dest", cmd.Flags().Lookup("dest"))
-	viper.BindPFlag("batch_size", cmd.Flags().Lookup("batch-size"))
-	viper.BindPFlag("dlq_path", cmd.Flags().Lookup("dlq-path"))
-	viper.BindPFlag("error_threshold", cmd.Flags().Lookup("threshold"))
-	viper.BindPFlag("output", cmd.Flags().Lookup("output"))
-	viper.BindPFlag("quiet", cmd.Flags().Lookup("quiet"))
-	viper.BindPFlag("log_level", cmd.Flags().Lookup("log-level"))
-	viper.BindPFlag("allow_insecure", cmd.Flags().Lookup("allow-insecure"))
-	viper.BindPFlag("strategies.dependency", cmd.Flags().Lookup("strategy"))
-	viper.BindPFlag("auto_create_schema", cmd.Flags().Lookup("auto-create-schema"))
+	// AUDIT FIX #28: binding errors were silently discarded — a missing flag
+	// would leave viper bound to a nil lookup and panic later at read time.
+	binds := [][2]string{
+		{"source", "source"},
+		{"dest", "dest"},
+		{"batch_size", "batch-size"},
+		{"dlq_path", "dlq-path"},
+		{"error_threshold", "threshold"},
+		{"output", "output"},
+		{"quiet", "quiet"},
+		{"log_level", "log-level"},
+		{"allow_insecure", "allow-insecure"},
+		{"strategies.dependency", "strategy"},
+		{"auto_create_schema", "auto-create-schema"},
+	}
+	for _, b := range binds {
+		flag := cmd.Flags().Lookup(b[1])
+		if flag == nil {
+			log.Fatal().Str("flag", b[1]).Msg("required flag not registered on command")
+		}
+		if err := viper.BindPFlag(b[0], flag); err != nil {
+			log.Fatal().Err(err).Str("key", b[0]).Msg("failed to bind pflag")
+		}
+	}
 }
 
 func init() {

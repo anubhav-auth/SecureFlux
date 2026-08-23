@@ -47,12 +47,24 @@ import "github.com/anubhav-auth/synq/internal/types"
 var _ context.Context
 var _ types.Resource
 
-type AdapterConfig struct{}
-type SourceAdapter interface{}
+type AdapterConfig struct {
+	DSN string
+	Options map[string]string
+}
+// Mirror the real interface shape (incl. StreamBatches lastPK param and
+// EstimateResourceSize) so scaffolded code must actually satisfy it.
+type SourceAdapter interface {
+	Connect(ctx context.Context, config AdapterConfig) error
+	Close() error
+	Capabilities() SourceCapabilities
+	StreamBatches(ctx context.Context, resource string, batchSize int, lastPK interface{}) (<-chan *types.GenericBatch, error)
+	EstimateResourceSize(ctx context.Context, resource string) (*ResourceEstimate, error)
+}
 type DestinationAdapter interface{}
 type SourceCapabilities struct{}
 type DestinationCapabilities struct{}
 type WriteResult struct{ RowsWritten int64 }
+type ResourceEstimate struct{ RowCount int64; AvgRowSize int64 }
 `), 0644)
 	require.NoError(t, err)
 

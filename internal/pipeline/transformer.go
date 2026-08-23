@@ -75,28 +75,31 @@ func (t *Transformer) Start(ctx context.Context, input <-chan *types.GenericBatc
 			close(out)
 		}()
 
-		for {
-			select {
-			case batch, ok := <-input:
-				if !ok {
-					return
-				}
-				resourceWg.Add(1)
+			for {
 				select {
-				case t.taskChan <- transformTask{batch: batch, resultChan: out, wg: &resourceWg}:
+				case batch, ok := <-input:
+					if !ok {
+						return
+					}
+					resourceWg.Add(1)
+					select {
+					case t.taskChan <- transformTask{batch: batch, resultChan: out, wg: &resourceWg}:
+					case <-ctx.Done():
+						resourceWg.Done()
+						// AUDIT FIX #6: recycle the batch we were holding.
+						types.PutBatch(batch)
+						return
+					case <-t.ctx.Done():
+						resourceWg.Done()
+						types.PutBatch(batch)
+						return
+					}
 				case <-ctx.Done():
-					resourceWg.Done()
 					return
 				case <-t.ctx.Done():
-					resourceWg.Done()
 					return
 				}
-			case <-ctx.Done():
-				return
-			case <-t.ctx.Done():
-				return
 			}
-		}
 	}()
 
 	return out
@@ -118,7 +121,9 @@ func (t *Transformer) worker() {
 			select {
 			case task.resultChan <- task.batch:
 			case <-t.ctx.Done():
-				// If global context is done, result can be dropped
+				// AUDIT FIX #6: consumer is gone; recycle instead of leaking
+				// the pooled batch backing arrays.
+				types.PutBatch(task.batch)
 			}
 			task.wg.Done()
 		case <-t.ctx.Done():

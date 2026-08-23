@@ -13,10 +13,6 @@ func mapStandardToMongo(t string) (string, error) {
 }
 
 // MongoDB -> SQL
-func mapMongoToStandard(bsonType string) (string, error) {
-	// Generic hints if we had them
-	return "TEXT", nil
-}
 
 // Convert: Mongo -> SQL Value
 func convertMongoValue(val any, targetSystem string) (any, error) {

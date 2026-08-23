@@ -70,8 +70,8 @@ func TestEstimator_Calculate(t *testing.T) {
 }
 
 func TestFormatBytes(t *testing.T) {
-	assert.Equal(t, "512 B", formatBytes(512))
-	assert.Equal(t, "1.0 KB", formatBytes(1024))
-	assert.Equal(t, "1.0 MB", formatBytes(1024*1024))
-	assert.Equal(t, "1.0 GB", formatBytes(1024*1024*1024))
+	assert.Equal(t, "512 B", FormatBytes(512))
+	assert.Equal(t, "1.0 KB", FormatBytes(1024))
+	assert.Equal(t, "1.0 MB", FormatBytes(1024*1024))
+	assert.Equal(t, "1.0 GB", FormatBytes(1024*1024*1024))
 }

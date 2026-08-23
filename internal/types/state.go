@@ -15,7 +15,6 @@ const (
 type ResourceState struct {
 	ResourceName string          `json:"resource"`
 	LastPK       interface{}     `json:"last_pk,omitempty"`
-	LastCursor   string          `json:"last_cursor,omitempty"`
 	Status       MigrationStatus `json:"status"`
 	RowsSynced   int64           `json:"rows_synced"`
 	UpdatedAt    time.Time       `json:"updated_at"`

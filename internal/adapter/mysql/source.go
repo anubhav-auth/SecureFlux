@@ -19,6 +19,9 @@ type MySQLSource struct {
 	db            *sql.DB
 	// OPTIMIZATION: Removed local batchPool to use global types.GetBatch()
 	allowInsecure bool
+
+	// AUDIT FIX #14: terminal stream error capture (see StreamErrTracker).
+	adapter.StreamErrTracker
 }
 
 // Ensure interface compliance
@@ -34,15 +37,13 @@ var mysqlCaps = adapter.SourceCapabilities{
 	StreamsOrdered:       true,
 }
 
-func init() {
-	adapter.RegisterSource("mysql", "MySQL", mysqlCaps, NewMySQLSourceFactory)
-}
+// AUDIT FIX #4: registration removed — the single init() lives in adapter.go.
 
 func NewMySQLSourceFactory(cfg adapter.AdapterConfig) (adapter.SourceAdapter, error) {
 	src := &MySQLSource{
 		// OPTIMIZATION: No local pool initialization needed
 	}
-	if val, ok := cfg.Options["allow_insecure"]; ok && val == "true" {
+	if adapter.InsecureTLS(cfg.Options) {
 		src.allowInsecure = true
 	}
 	if err := src.Connect(context.Background(), cfg); err != nil {
@@ -100,6 +101,9 @@ func (m *MySQLSource) Close() error {
 }
 
 func (m *MySQLSource) EstimateResourceSize(ctx context.Context, resource string) (*adapter.ResourceEstimate, error) {
+	if err := adapter.ValidateIdentifier(resource); err != nil {
+		return nil, fmt.Errorf("invalid resource name: %w", err)
+	}
 	// 1. Get row count
 	var count int64
 	query := fmt.Sprintf("SELECT COUNT(*) FROM `%s`", resource)
@@ -165,6 +169,9 @@ func (m *MySQLSource) EstimateResourceSize(ctx context.Context, resource string)
 		rowSize += int64(len(cols) * 128)
 		totalSize += rowSize
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating rows for %s: %w", resource, err)
+	}
 
 	avgSize := int64(0)
 	if sampledRows > 0 {
@@ -200,6 +207,9 @@ func (m *MySQLSource) DiscoverResources(ctx context.Context) ([]types.Resource, 
 			Name: name,
 			Type: "table",
 		})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating rows: %w", err)
 	}
 	return resources, nil
 }
@@ -237,6 +247,9 @@ func (m *MySQLSource) GetResourceSchema(ctx context.Context, resource string) (*
             IsUnique:     colKey == "UNI", // NEW: Detect Unique keys
         }
     }
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating rows for %s: %w", resource, err)
+	}
 	return schema, nil
 }
 
@@ -275,7 +288,10 @@ func (m *MySQLSource) GetDependencies(ctx context.Context) ([]types.Dependency, 
             ConstraintName: constraintName,
         })
     }
-    return deps, nil
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating rows: %w", err)
+	}
+	return deps, nil
 }
 
 // FIX #3: StreamBatches now uses keyset pagination (WHERE pk > ? LIMIT ?)
@@ -316,6 +332,10 @@ func (m *MySQLSource) StreamBatches(ctx context.Context, resource string, batchS
 // streamWithKeysetPagination fetches data in bounded pages using WHERE pk > ? ORDER BY pk LIMIT ?.
 // Only one page worth of rows is in memory at a time.
 func (m *MySQLSource) streamWithKeysetPagination(ctx context.Context, out chan<- *types.GenericBatch, resource, pkCol string, batchSize int, lastPK interface{}) {
+	if err := adapter.ValidateIdentifier(resource); err != nil || adapter.ValidateIdentifier(pkCol) != nil {
+		log.Error().Err(fmt.Errorf("invalid identifier: resource=%q pk=%q", resource, pkCol)).Msg("refusing to stream")
+		return
+	}
 	var currentPK interface{} = lastPK
 
 	for {
@@ -339,12 +359,14 @@ func (m *MySQLSource) streamWithKeysetPagination(ctx context.Context, out chan<-
 		rows, err := m.db.QueryContext(ctx, query, args...)
 		if err != nil {
 			log.Error().Err(err).Str("resource", resource).Msg("failed to query table page")
+			m.SetStreamErr(err)
 			return
 		}
 
 		cols, err := rows.Columns()
 		if err != nil {
 			log.Error().Err(err).Msg("failed to get columns")
+			m.SetStreamErr(err)
 			rows.Close()
 			return
 		}
@@ -366,6 +388,7 @@ func (m *MySQLSource) streamWithKeysetPagination(ctx context.Context, out chan<-
 		for rows.Next() {
 			if err := rows.Scan(readPtrs...); err != nil {
 				log.Error().Err(err).Msg("failed to scan row")
+				m.SetStreamErr(err)
 				rows.Close()
 				types.PutBatch(batch)
 				return
@@ -399,6 +422,12 @@ func (m *MySQLSource) streamWithKeysetPagination(ctx context.Context, out chan<-
 			currentPK = data[pkCol]
 			count++
 		}
+		if err := rows.Err(); err != nil {
+			log.Error().Err(err).Msg("failed iterating rows; stream truncated")
+			m.SetStreamErr(err)
+			types.PutBatch(batch) // AUDIT FIX #24
+			return
+		}
 		rows.Close()
 
 		// If no rows were fetched, we've exhausted the table
@@ -411,6 +440,7 @@ func (m *MySQLSource) streamWithKeysetPagination(ctx context.Context, out chan<-
 		select {
 		case out <- batch:
 		case <-ctx.Done():
+			types.PutBatch(batch) // AUDIT FIX #24
 			return
 		}
 
@@ -424,11 +454,17 @@ func (m *MySQLSource) streamWithKeysetPagination(ctx context.Context, out chan<-
 // streamWithSingleQuery is the fallback for tables without a primary key.
 // Uses a single query but still batches records for the pipeline.
 func (m *MySQLSource) streamWithSingleQuery(ctx context.Context, out chan<- *types.GenericBatch, resource string, batchSize int) {
+	if err := adapter.ValidateIdentifier(resource); err != nil {
+		log.Error().Err(err).Msg("refusing to stream: invalid resource name")
+		m.SetStreamErr(err)
+		return
+	}
 	query := fmt.Sprintf("SELECT * FROM `%s`", resource)
 
 	rows, err := m.db.QueryContext(ctx, query)
 	if err != nil {
 		log.Error().Err(err).Str("resource", resource).Msg("failed to query table")
+		m.SetStreamErr(err)
 		return
 	}
 	defer rows.Close()
@@ -436,6 +472,7 @@ func (m *MySQLSource) streamWithSingleQuery(ctx context.Context, out chan<- *typ
 	cols, err := rows.Columns()
 	if err != nil {
 		log.Error().Err(err).Msg("failed to get columns")
+		m.SetStreamErr(err)
 		return
 	}
 
@@ -455,6 +492,8 @@ func (m *MySQLSource) streamWithSingleQuery(ctx context.Context, out chan<- *typ
 	for rows.Next() {
 		if err := rows.Scan(readPtrs...); err != nil {
 			log.Error().Err(err).Msg("failed to scan row")
+			m.SetStreamErr(err)
+			types.PutBatch(batch) // AUDIT FIX #24
 			return
 		}
 
@@ -481,6 +520,7 @@ func (m *MySQLSource) streamWithSingleQuery(ctx context.Context, out chan<- *typ
 			select {
 			case out <- batch:
 			case <-ctx.Done():
+				types.PutBatch(batch) // AUDIT FIX #24
 				return
 			}
 			batch = types.GetBatch()
@@ -489,11 +529,18 @@ func (m *MySQLSource) streamWithSingleQuery(ctx context.Context, out chan<- *typ
 			batchTimestamp = time.Now()
 		}
 	}
+	if err := rows.Err(); err != nil {
+		log.Error().Err(err).Msg("failed iterating rows; stream truncated")
+		m.SetStreamErr(err)
+		types.PutBatch(batch) // AUDIT FIX #24
+		return
+	}
 
 	if len(batch.Records) > 0 {
 		select {
 		case out <- batch:
 		case <-ctx.Done():
+			types.PutBatch(batch) // AUDIT FIX #24
 			return
 		}
 	} else {

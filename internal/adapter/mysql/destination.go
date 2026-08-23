@@ -29,7 +29,7 @@ func NewMySQLDestinationFactory(cfg adapter.AdapterConfig) (adapter.DestinationA
 	dest := &MySQLDestination{
 		colCache: make(map[string][]string),
 	}
-	if val, ok := cfg.Options["allow_insecure"]; ok && val == "true" {
+	if adapter.InsecureTLS(cfg.Options) {
 		dest.allowInsecure = true
 	}
 	if err := dest.Connect(context.Background(), cfg); err != nil {
@@ -158,6 +158,9 @@ func (m *MySQLDestination) GetResourceSchema(ctx context.Context, resource strin
 			IsUnique:     colKey == "UNI",
 		}
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating rows for %s: %w", resource, err)
+	}
 	return schema, nil
 }
 
@@ -195,6 +198,12 @@ func (m *MySQLDestination) WriteBatch(ctx context.Context, batch types.GenericBa
 		return &adapter.WriteResult{}, nil
 	}
 
+	// AUDIT FIX #3: table and column names are interpolated into the INSERT
+	// statement; reject anything that cannot be safely quoted.
+	if err := adapter.ValidateIdentifier(batch.Resource); err != nil {
+		return nil, fmt.Errorf("invalid resource name: %w", err)
+	}
+
 	// 1. Prepare Columns (Deterministic Order - Cached)
 	m.cacheMu.RLock()
 	cols, exists := m.colCache[batch.Resource]
@@ -207,6 +216,10 @@ func (m *MySQLDestination) WriteBatch(ctx context.Context, batch types.GenericBa
 			cols = append(cols, k)
 		}
 		sort.Strings(cols)
+
+		if err := adapter.ValidateColumns(cols); err != nil {
+			return nil, fmt.Errorf("invalid column names: %w", err)
+		}
 
 		m.cacheMu.Lock()
 		m.colCache[batch.Resource] = cols

@@ -18,7 +18,10 @@ func init() {
 		RequiresSchema:         true,
 		SupportsTransactions:   true,
 		SupportsBulkInsert:     true,
-		SupportsUpsert:         true,
+		// AUDIT FIX #4: aligned with Capabilities() on destination.go — no
+		// ON DUPLICATE KEY is implemented in WriteBatch, so claiming upsert
+		// support here was a lie that depended on import order.
+		SupportsUpsert:         false,
 		SupportsSchemaCreation: true,
 		SupportsIdempotent:     false,
 	}

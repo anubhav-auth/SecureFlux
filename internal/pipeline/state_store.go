@@ -3,6 +3,7 @@ package pipeline
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"sync"
 	"time"
@@ -15,6 +16,7 @@ type StateStore interface {
 	Load() (*types.MigrationState, error)
 	Save(state *types.MigrationState) error
 	UpdateResource(resource string, update func(*types.ResourceState)) error
+	SnapshotResource(resource string) (types.ResourceState, bool)
 }
 
 // FlushableStateStore extends StateStore with lifecycle methods for debounced flushing.
@@ -28,11 +30,11 @@ type FlushableStateStore interface {
 
 type FileStateStore struct {
 	path  string
-	mu    sync.Mutex
+	mu    sync.RWMutex
 	state *types.MigrationState
-	dirty bool           // FIX #1: track if in-memory state has unflushed changes
-	done  chan struct{}   // signals the flusher goroutine to stop
-	once  sync.Once      // ensures StopFlusher is idempotent
+	dirty bool          // FIX #1: track if in-memory state has unflushed changes
+	done  chan struct{} // signals the flusher goroutine to stop
+	once  sync.Once     // ensures StopFlusher is idempotent
 }
 
 func NewFileStateStore(path string) *FileStateStore {
@@ -81,7 +83,7 @@ func (f *FileStateStore) flushIfDirty() error {
 	}
 
 	if err := f.writeToDiskLocked(); err != nil {
-		return err
+		return fmt.Errorf("flushing state to %s: %w", f.path, err)
 	}
 	f.dirty = false
 	return nil
@@ -96,12 +98,12 @@ func (f *FileStateStore) writeToDiskLocked() error {
 
 	data, err := json.MarshalIndent(f.state, "", "  ")
 	if err != nil {
-		return err
+		return fmt.Errorf("marshalling state: %w", err)
 	}
 	// Atomic write: write to temp file then rename to prevent corruption on crash
 	tmpPath := f.path + ".tmp"
 	if err := os.WriteFile(tmpPath, data, 0644); err != nil {
-		return err
+		return fmt.Errorf("marshalling state: %w", err)
 	}
 	return os.Rename(tmpPath, f.path)
 }
@@ -171,7 +173,7 @@ func (f *FileStateStore) UpdateResource(resource string, update func(*types.Reso
 	if f.state == nil {
 		// FIX: Use inline loading instead of calling f.Load() which would deadlock
 		if err := f.loadLocked(); err != nil {
-			return err
+			return fmt.Errorf("loading checkpoint state: %w", err)
 		}
 	}
 
@@ -185,6 +187,19 @@ func (f *FileStateStore) UpdateResource(resource string, update func(*types.Reso
 	// Mark dirty for background flush instead of writing to disk immediately
 	f.dirty = true
 	return nil
+}
+
+// SnapshotResource returns a copy of the resource's state, safe for
+// concurrent use with UpdateResource. Unlike Load(), which returns the same
+// map pointer the store mutates, this reads under the store's lock.
+func (f *FileStateStore) SnapshotResource(resource string) (types.ResourceState, bool) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	if f.state == nil {
+		return types.ResourceState{}, false
+	}
+	rs, ok := f.state.Resources[resource]
+	return rs, ok // value copy; deep-copy here if ResourceState gains reference fields
 }
 
 // loadLocked initializes f.state from disk. Caller MUST hold f.mu.
@@ -206,12 +221,12 @@ func (f *FileStateStore) loadLocked() error {
 			}
 			return nil
 		}
-		return err
+		return fmt.Errorf("flushing state to %s: %w", f.path, err)
 	}
 
 	var state types.MigrationState
 	if err := json.Unmarshal(data, &state); err != nil {
-		return err
+		return fmt.Errorf("flushing state to %s: %w", f.path, err)
 	}
 	if state.Resources == nil {
 		state.Resources = make(map[string]types.ResourceState)

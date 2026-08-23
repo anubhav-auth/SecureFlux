@@ -20,6 +20,9 @@ type MongoDBSource struct {
 	client   *mongo.Client
 	database string
 	// OPTIMIZATION: Removed local batchPool to use global types.GetBatch()
+
+	// AUDIT FIX #14: terminal stream error capture (see StreamErrTracker).
+	adapter.StreamErrTracker
 }
 
 // Ensure compliance
@@ -35,9 +38,7 @@ var mongoCaps = adapter.SourceCapabilities{
 	StreamsOrdered:       true,
 }
 
-func init() {
-	adapter.RegisterSource("mongodb", "MongoDB", mongoCaps, NewMongoDBSourceFactory)
-}
+// AUDIT FIX #4: registration removed — the single init() lives in adapter.go.
 
 func NewMongoDBSourceFactory(cfg adapter.AdapterConfig) (adapter.SourceAdapter, error) {
 	src := &MongoDBSource{
@@ -53,31 +54,7 @@ func (m *MongoDBSource) Connect(ctx context.Context, cfg adapter.AdapterConfig) 
 	// Parse DSN: mongodb://user:pass@host:port/database
 	clientOpts := options.Client().ApplyURI(cfg.DSN)
 
-	// OPTIMIZATION: Check config option first (more robust), then fallback to DSN parsing
-	if val, ok := cfg.Options["database"]; ok && val != "" {
-		m.database = val
-	} else {
-		// Manual extraction for MVP robustness
-		// Remove scheme
-		trimmed := strings.TrimPrefix(cfg.DSN, "mongodb://")
-		if strings.HasPrefix(cfg.DSN, "mongodb+srv://") {
-			trimmed = strings.TrimPrefix(cfg.DSN, "mongodb+srv://")
-		}
-
-		// Find database part
-		slashIdx := strings.LastIndex(trimmed, "/")
-		if slashIdx == -1 {
-			// Fallback default
-			m.database = "test"
-		} else {
-			dbPart := trimmed[slashIdx+1:]
-			// Strip query params
-			if qIdx := strings.Index(dbPart, "?"); qIdx != -1 {
-				dbPart = dbPart[:qIdx]
-			}
-			m.database = dbPart
-		}
-	}
+	m.database = ExtractDatabaseName(cfg.DSN, cfg.Options)
 
 	client, err := mongo.Connect(ctx, clientOpts)
 	if err != nil {
@@ -85,6 +62,9 @@ func (m *MongoDBSource) Connect(ctx context.Context, cfg adapter.AdapterConfig) 
 	}
 
 	if err := client.Ping(ctx, nil); err != nil {
+		// AUDIT FIX #13: release the client's monitor goroutines; ctx may be
+		// cancelled so use a fresh background context (matches Close()).
+		_ = client.Disconnect(context.Background())
 		return fmt.Errorf("mongo ping failed: %w", err)
 	}
 
@@ -200,6 +180,7 @@ func (m *MongoDBSource) StreamBatches(ctx context.Context, resource string, batc
 		cursor, err := collection.Find(ctx, filter, findOptions)
 		if err != nil {
 			log.Error().Err(err).Msgf("failed to query collection %s", resource)
+			m.SetStreamErr(err)
 			return
 		}
 		defer cursor.Close(ctx)
@@ -242,6 +223,7 @@ func (m *MongoDBSource) StreamBatches(ctx context.Context, resource string, batc
 				select {
 				case out <- batch:
 				case <-ctx.Done():
+					types.PutBatch(batch) // AUDIT FIX #24
 					return
 				}
 				batch = types.GetBatch()
@@ -255,6 +237,7 @@ func (m *MongoDBSource) StreamBatches(ctx context.Context, resource string, batc
 			select {
 			case out <- batch:
 			case <-ctx.Done():
+				types.PutBatch(batch) // AUDIT FIX #24
 				return
 			}
 		} else {

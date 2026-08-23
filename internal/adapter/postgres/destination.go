@@ -27,7 +27,7 @@ func NewPostgresDestinationFactory(cfg adapter.AdapterConfig) (adapter.Destinati
 	dest := &PostgresDestination{
 		columnTypes: make(map[string]map[string]string),
 	}
-	if val, ok := cfg.Options["allow_insecure"]; ok && val == "true" {
+	if adapter.InsecureTLS(cfg.Options) {
 		dest.allowInsecure = true
 	}
 	if err := dest.Connect(context.Background(), cfg); err != nil {
@@ -122,6 +122,9 @@ func (p *PostgresDestination) GetResourceSchema(ctx context.Context, resource st
 			IsNullable: isNullable == "YES",
 		}
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating rows for %s: %w", resource, err)
+	}
 	return schema, nil
 }
 
@@ -129,14 +132,33 @@ func (p *PostgresDestination) AlterResource(ctx context.Context, resource string
 	if schema == nil || len(schema.Fields) == 0 {
 		return nil
 	}
+
+	if err := adapter.ValidateIdentifier(resource); err != nil {
+		return fmt.Errorf("invalid resource name: %w", err)
+	}
 	strategy, err := convert.Get("auto")
 	if err != nil {
 		return err
 	}
 
+	// AUDIT FIX #17: actually diff against the existing table. The old code
+	// copied ALL fields into "missingFields" and generated ALTERs for columns
+	// that already existed.
+	if err := p.cacheSchema(ctx, resource); err != nil {
+		return fmt.Errorf("failed to load existing schema for diff: %w", err)
+	}
+	p.mu.RLock()
+	existing := p.columnTypes[resource]
+	p.mu.RUnlock()
+
 	var missingFields []types.FieldType
 	for _, f := range schema.Fields {
-		missingFields = append(missingFields, f)
+		if _, found := existing[strings.ToLower(f.Name)]; !found {
+			missingFields = append(missingFields, f)
+		}
+	}
+	if len(missingFields) == 0 {
+		return nil // nothing to add
 	}
 
 	statements, err := schema_pkg.GenerateAlterTable(resource, missingFields, "postgres", strategy)
@@ -158,28 +180,41 @@ func (p *PostgresDestination) AlterResource(ctx context.Context, resource string
 	return nil
 }
 
+// AUDIT FIX #16: the write lock is no longer held across DB I/O. A full
+// Lock() around pool.Query + iteration blocked every concurrent WriteBatch
+// for ALL tables. Now: RLock fast path, introspection unlocked, then a
+// short Lock to store (first writer wins).
 func (p *PostgresDestination) cacheSchema(ctx context.Context, table string) error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-
-	if _, ok := p.columnTypes[table]; ok {
+	p.mu.RLock()
+	_, cached := p.columnTypes[table]
+	p.mu.RUnlock()
+	if cached {
 		return nil
 	}
 
 	rows, err := p.pool.Query(ctx, "SELECT column_name, data_type FROM information_schema.columns WHERE table_name = $1", table)
 	if err != nil {
-		return err
+		return fmt.Errorf("schema introspection for %s: %w", table, err)
 	}
 	defer rows.Close()
 
 	cols := make(map[string]string)
 	for rows.Next() {
 		var name, dtype string
-		if err := rows.Scan(&name, &dtype); err == nil {
-			cols[name] = dtype
+		if err := rows.Scan(&name, &dtype); err != nil {
+			return fmt.Errorf("scanning schema row for %s: %w", table, err)
 		}
+		cols[name] = dtype
 	}
-	p.columnTypes[table] = cols
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("iterating rows for %s: %w", table, err)
+	}
+
+	p.mu.Lock()
+	if _, exists := p.columnTypes[table]; !exists {
+		p.columnTypes[table] = cols
+	}
+	p.mu.Unlock()
 	return nil
 }
 

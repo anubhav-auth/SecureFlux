@@ -31,9 +31,17 @@ func main() {
 	// We run the benchmark/ folder. "-run=^$" ensures we don't run unit tests, only benchmarks.
 	cmd := exec.Command("go", "test", "-v", "-bench=.", "-benchmem", "./tests/benchmark/", "-run=^$")
 	
-	// Create pipes to capture output
-	stdoutPipe, _ := cmd.StdoutPipe()
-	stderrPipe, _ := cmd.StderrPipe()
+	// Create pipes to capture output.
+	// AUDIT FIX #27: errors were previously discarded — a failed pipe setup
+	// would nil-dereference in the MultiReader below.
+	stdoutPipe, err := cmd.StdoutPipe()
+	if err != nil {
+		log.Fatalf("stdout pipe: %v", err)
+	}
+	stderrPipe, err := cmd.StderrPipe()
+	if err != nil {
+		log.Fatalf("stderr pipe: %v", err)
+	}
 	
 	// File to save raw logs (useful for debugging)
 	logFile, err := os.Create("benchmark_results.log")
@@ -100,7 +108,10 @@ func main() {
 		}
 	}
 
-	cmd.Wait()
+	// AUDIT FIX #26: report benchmark run failures instead of discarding.
+	if err := cmd.Wait(); err != nil {
+		fmt.Fprintf(os.Stderr, "\n⚠️  Benchmark suite exited with error: %v (partial results may be incomplete)\n", err)
+	}
 
 	fmt.Println("\n📝 Generating BENCHMARKS.md...")
 	generateMarkdown(memResults, tputResults)

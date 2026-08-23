@@ -2,6 +2,7 @@ package types
 
 import (
 	"encoding/json"
+	"fmt"
 	"time"
 )
 
@@ -48,7 +49,7 @@ func (r *GenericRecord) UnmarshalJSON(data []byte) error {
 	type Alias GenericRecord
 	aux := &Alias{}
 	if err := json.Unmarshal(data, aux); err != nil {
-		return err
+		return fmt.Errorf("unmarshalling record JSON: %w", err)
 	}
 	*r = GenericRecord(*aux)
 	return nil

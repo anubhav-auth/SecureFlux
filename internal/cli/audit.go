@@ -3,9 +3,11 @@ package cli
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/anubhav-auth/synq/internal/adapter"
 	"github.com/anubhav-auth/synq/internal/audit"
+	"github.com/anubhav-auth/synq/internal/dsn"
 	"github.com/rs/zerolog/log"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
@@ -45,9 +47,14 @@ var auditCmd = &cobra.Command{
 
 		log.Info().Str("adapter", fmt.Sprintf("%T", src)).Msg("Starting Audit Scan")
 
+		// AUDIT FIX #29: bound the audit scan — context.Background() with no
+		// timeout could hang forever on a wedged connection.
+		auditCtx, cancelAudit := context.WithTimeout(context.Background(), 10*time.Minute)
+		defer cancelAudit()
+
 		// 5. Run Inspector
 		inspector := audit.NewInspector(src, maskDSN(sourceDSN))
-		if err := inspector.Run(context.Background()); err != nil {
+		if err := inspector.Run(auditCtx); err != nil {
 			log.Fatal().Err(err).Msg("Audit failed")
 		}
 
@@ -67,6 +74,8 @@ func init() {
 	auditCmd.Flags().Bool("allow-insecure", false, "Allow non-TLS database connections")
 }
 
-func maskDSN(dsn string) string {
-	return "[REDACTED]"
+// AUDIT FIX #32: delegates to dsn.Mask, which hides credentials while
+// keeping scheme/host/db visible (the old no-op always returned "[REDACTED]").
+func maskDSN(raw string) string {
+	return dsn.Mask(raw)
 }

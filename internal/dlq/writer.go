@@ -96,19 +96,35 @@ func (w *DLQWriter) processEntries() {
 
 // Write sends a failed row to the DLQ channel for async writing.
 // This is non-blocking as long as the channel buffer has capacity.
-func (w *DLQWriter) Write(tableName string, row types.Row, errMsg error) error {
+func (w *DLQWriter) Write(tableName string, row types.Row, errMsg error) (err error) {
 	w.mu.RLock()
 	defer w.mu.RUnlock()
 	if w.closed {
 		return fmt.Errorf("DLQ writer is closed")
 	}
 
+	// AUDIT FIX #10: a nil error must not panic; record it explicitly.
+	errMsgText := "<nil>"
+	if errMsg != nil {
+		errMsgText = errMsg.Error()
+	}
+
 	entry := FailedRow{
 		Timestamp: time.Now().Format(time.RFC3339),
 		Table:     tableName,
 		Row:       row,
-		Error:     errMsg.Error(),
+		Error:     errMsgText,
 	}
+
+	// AUDIT FIX #11: a concurrent Close() can close entryCh between the
+	// closed-check above and our send. The RWMutex cannot prevent that
+	// (Close only takes the write lock, not channel ownership), so recover
+	// from the send-on-closed-channel panic and report it as an error.
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("DLQ writer closed during write")
+		}
+	}()
 
 	select {
 	case w.entryCh <- entry:
@@ -130,8 +146,18 @@ func (w *DLQWriter) Close() error {
 		w.closed = true
 		w.mu.Unlock()
 
-		close(w.entryCh)  // Signal the writer goroutine to stop
-		<-w.done          // Wait for it to finish flushing
+		close(w.entryCh) // Signal the writer goroutine to stop
+		<-w.done         // Wait for it to finish flushing
+
+		// AUDIT FIX #11: file close belongs inside once.Do. Previously a
+		// second concurrent caller could reach file.Close() while the first
+		// caller's flusher was still draining (double close / mid-flush close).
+		if err := w.buf.Flush(); err != nil {
+			log.Warn().Err(err).Msg("Failed final DLQ buffer flush on close")
+		}
+		if err := w.file.Close(); err != nil {
+			log.Warn().Err(err).Msg("Failed to close DLQ file")
+		}
 	})
-	return w.file.Close()
+	return nil
 }

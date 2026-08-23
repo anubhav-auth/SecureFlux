@@ -64,6 +64,10 @@ func (s *PermissiveStrategy) ConvertValue(v any, st, ss, ts string) (any, error)
 }
 
 // Helpers
+
+// AUDIT FIX #15: the strict flag is now honored. In strict mode, unknown
+// dialect pairs error instead of silently passing the type/value through,
+// and lossy hardcoded mappings (mongo -> SQL) are rejected.
 func mapTypeSystems(sType, sSys, tSys string, strict bool) (string, error) {
 	key := sSys + "->" + tSys
 	switch key {
@@ -72,11 +76,19 @@ func mapTypeSystems(sType, sSys, tSys string, strict bool) (string, error) {
 	case "sqlite->postgres": return mapSQLiteToPostgres(sType)
 	case "sqlite->mysql": return mapSQLiteToMySQL(sType)
 	case "postgres->sqlite", "mysql->sqlite": return mapStandardToSQLite(sType)
-    // Mongo Mappings
-	case "mongodb->postgres", "mongodb->mysql", "mongodb->sqlite": return "TEXT", nil // Default to text/json
+	// Mongo Mappings
+	case "mongodb->postgres", "mongodb->mysql", "mongodb->sqlite":
+		if strict {
+			return "", fmt.Errorf("strict mode: %s stores schemaless BSON; no exact %s equivalent for %q", sSys, tSys, sType)
+		}
+		return "TEXT", nil
 	case "postgres->mongodb", "mysql->mongodb", "sqlite->mongodb": return "BSON", nil
 	case "sqlite->sqlite", "mongodb->mongodb": return sType, nil // Identity
-	default: return sType, nil
+	default:
+		if strict {
+			return "", fmt.Errorf("strict mode: no type mapping defined for dialect pair %s", key)
+		}
+		return sType, nil
 	}
 }
 
@@ -87,9 +99,13 @@ func convertValueSystems(val any, sType, sSys, tSys string, strict bool) (any, e
 	case "mysql->postgres": return convertMySQLToPostgres(val, sType)
 	case "sqlite->postgres", "sqlite->mysql": return convertSQLiteValue(val, tSys)
 	case "postgres->sqlite", "mysql->sqlite": return val, nil
-    // Mongo Conversions
-    case "mongodb->postgres", "mongodb->mysql", "mongodb->sqlite": return convertMongoValue(val, tSys)
-    case "postgres->mongodb", "mysql->mongodb", "sqlite->mongodb": return val, nil // Mongo accepts anything
-	default: return val, nil
+	// Mongo Conversions
+	case "mongodb->postgres", "mongodb->mysql", "mongodb->sqlite": return convertMongoValue(val, tSys)
+	case "postgres->mongodb", "mysql->mongodb", "sqlite->mongodb": return val, nil // Mongo accepts anything
+	default:
+		if strict {
+			return nil, fmt.Errorf("strict mode: no value conversion defined for dialect pair %s", key)
+		}
+		return val, nil
 	}
 }
