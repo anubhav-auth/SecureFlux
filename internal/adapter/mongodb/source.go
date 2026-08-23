@@ -247,6 +247,7 @@ func (m *MongoDBSource) StreamBatches(ctx context.Context, resource string, batc
 				select {
 				case out <- batch:
 				case <-ctx.Done():
+					types.PutBatch(batch) // AUDIT FIX #24
 					return
 				}
 				batch = types.GetBatch()
@@ -260,6 +261,7 @@ func (m *MongoDBSource) StreamBatches(ctx context.Context, resource string, batc
 			select {
 			case out <- batch:
 			case <-ctx.Done():
+				types.PutBatch(batch) // AUDIT FIX #24
 				return
 			}
 		} else {

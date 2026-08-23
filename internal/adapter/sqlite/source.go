@@ -322,6 +322,7 @@ func (s *SQLiteSource) StreamBatches(ctx context.Context, resource string, batch
 			if err := rows.Scan(readPtrs...); err != nil {
 				log.Error().Err(err).Msg("failed to scan row")
 				s.SetStreamErr(err)
+				types.PutBatch(batch) // AUDIT FIX #24: recycle partial batch
 				return
 			}
 
@@ -351,6 +352,7 @@ func (s *SQLiteSource) StreamBatches(ctx context.Context, resource string, batch
 				select {
 				case out <- batch:
 				case <-ctx.Done():
+					types.PutBatch(batch) // AUDIT FIX #24
 					return
 				}
 				batch = types.GetBatch()
@@ -361,6 +363,7 @@ func (s *SQLiteSource) StreamBatches(ctx context.Context, resource string, batch
 		if err := rows.Err(); err != nil {
 			log.Error().Err(err).Msg("failed iterating rows; stream truncated")
 			s.SetStreamErr(err)
+			types.PutBatch(batch) // AUDIT FIX #24
 			return
 		}
 
@@ -368,6 +371,7 @@ func (s *SQLiteSource) StreamBatches(ctx context.Context, resource string, batch
 			select {
 			case out <- batch:
 			case <-ctx.Done():
+				types.PutBatch(batch) // AUDIT FIX #24
 				return
 			}
 		} else {

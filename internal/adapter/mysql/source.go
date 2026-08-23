@@ -425,6 +425,7 @@ func (m *MySQLSource) streamWithKeysetPagination(ctx context.Context, out chan<-
 		if err := rows.Err(); err != nil {
 			log.Error().Err(err).Msg("failed iterating rows; stream truncated")
 			m.SetStreamErr(err)
+			types.PutBatch(batch) // AUDIT FIX #24
 			return
 		}
 		rows.Close()
@@ -439,6 +440,7 @@ func (m *MySQLSource) streamWithKeysetPagination(ctx context.Context, out chan<-
 		select {
 		case out <- batch:
 		case <-ctx.Done():
+			types.PutBatch(batch) // AUDIT FIX #24
 			return
 		}
 
@@ -491,6 +493,7 @@ func (m *MySQLSource) streamWithSingleQuery(ctx context.Context, out chan<- *typ
 		if err := rows.Scan(readPtrs...); err != nil {
 			log.Error().Err(err).Msg("failed to scan row")
 			m.SetStreamErr(err)
+			types.PutBatch(batch) // AUDIT FIX #24
 			return
 		}
 
@@ -517,6 +520,7 @@ func (m *MySQLSource) streamWithSingleQuery(ctx context.Context, out chan<- *typ
 			select {
 			case out <- batch:
 			case <-ctx.Done():
+				types.PutBatch(batch) // AUDIT FIX #24
 				return
 			}
 			batch = types.GetBatch()
@@ -528,6 +532,7 @@ func (m *MySQLSource) streamWithSingleQuery(ctx context.Context, out chan<- *typ
 	if err := rows.Err(); err != nil {
 		log.Error().Err(err).Msg("failed iterating rows; stream truncated")
 		m.SetStreamErr(err)
+		types.PutBatch(batch) // AUDIT FIX #24
 		return
 	}
 
@@ -535,6 +540,7 @@ func (m *MySQLSource) streamWithSingleQuery(ctx context.Context, out chan<- *typ
 		select {
 		case out <- batch:
 		case <-ctx.Done():
+			types.PutBatch(batch) // AUDIT FIX #24
 			return
 		}
 	} else {
