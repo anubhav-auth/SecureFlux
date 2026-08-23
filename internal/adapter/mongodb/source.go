@@ -54,31 +54,7 @@ func (m *MongoDBSource) Connect(ctx context.Context, cfg adapter.AdapterConfig) 
 	// Parse DSN: mongodb://user:pass@host:port/database
 	clientOpts := options.Client().ApplyURI(cfg.DSN)
 
-	// OPTIMIZATION: Check config option first (more robust), then fallback to DSN parsing
-	if val, ok := cfg.Options["database"]; ok && val != "" {
-		m.database = val
-	} else {
-		// Manual extraction for MVP robustness
-		// Remove scheme
-		trimmed := strings.TrimPrefix(cfg.DSN, "mongodb://")
-		if strings.HasPrefix(cfg.DSN, "mongodb+srv://") {
-			trimmed = strings.TrimPrefix(cfg.DSN, "mongodb+srv://")
-		}
-
-		// Find database part
-		slashIdx := strings.LastIndex(trimmed, "/")
-		if slashIdx == -1 {
-			// Fallback default
-			m.database = "test"
-		} else {
-			dbPart := trimmed[slashIdx+1:]
-			// Strip query params
-			if qIdx := strings.Index(dbPart, "?"); qIdx != -1 {
-				dbPart = dbPart[:qIdx]
-			}
-			m.database = dbPart
-		}
-	}
+	m.database = ExtractDatabaseName(cfg.DSN, cfg.Options)
 
 	client, err := mongo.Connect(ctx, clientOpts)
 	if err != nil {

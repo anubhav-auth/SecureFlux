@@ -4,7 +4,6 @@ package orchestrator
 import (
 	"context"
 	"fmt"
-	"path/filepath"
 	"sync"
 	"time"
 
@@ -91,7 +90,7 @@ func Run(ctx context.Context, cfg *config.Config) error {
 		allTableNames[i] = r.Name
 	}
 
-	selectedNames := filterTables(allTableNames, cfg.Tables)
+	selectedNames := config.FilterTables(allTableNames, cfg.Tables)
 	if len(selectedNames) == 0 {
 		log.Warn().Msg("No tables matched the filter criteria.")
 		return nil
@@ -434,43 +433,6 @@ func Run(ctx context.Context, cfg *config.Config) error {
 	return nil
 }
 
-func filterTables(allTables []string, filter config.TableFilter) []string {
-	var selected []string
-	if len(filter.Include) > 0 {
-		for _, table := range allTables {
-			matched := false
-			for _, pattern := range filter.Include {
-				if match, _ := filepath.Match(pattern, table); match {
-					matched = true
-					break
-				}
-			}
-			if matched {
-				selected = append(selected, table)
-			}
-		}
-	} else {
-		selected = allTables
-	}
-
-	if len(filter.Exclude) > 0 {
-		var finalSelection []string
-		for _, table := range selected {
-			excluded := false
-			for _, pattern := range filter.Exclude {
-				if match, _ := filepath.Match(pattern, table); match {
-					excluded = true
-					break
-				}
-			}
-			if !excluded {
-				finalSelection = append(finalSelection, table)
-			}
-		}
-		return finalSelection
-	}
-	return selected
-}
 
 // AUDIT FIX #32: real credential masking (was a no-op returning "[REDACTED]").
 func maskDSN(raw string) string { return dsn.Mask(raw) }

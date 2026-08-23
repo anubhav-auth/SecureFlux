@@ -3,7 +3,6 @@ package mongodb
 import (
 	"context"
 	"fmt"
-	"strings"
 
 	"github.com/anubhav-auth/synq/internal/adapter"
 	"github.com/anubhav-auth/synq/internal/types"
@@ -30,28 +29,7 @@ func NewMongoDBDestinationFactory(cfg adapter.AdapterConfig) (adapter.Destinatio
 func (m *MongoDBDestination) Connect(ctx context.Context, cfg adapter.AdapterConfig) error {
 	clientOpts := options.Client().ApplyURI(cfg.DSN)
 
-	// OPTIMIZATION: Check config option first, then fallback to DSN parsing
-	if val, ok := cfg.Options["database"]; ok && val != "" {
-		m.database = val
-	} else {
-		// User's parsing logic for DSN
-		trimmed := strings.TrimPrefix(cfg.DSN, "mongodb://")
-		if strings.HasPrefix(cfg.DSN, "mongodb+srv://") {
-			trimmed = strings.TrimPrefix(cfg.DSN, "mongodb+srv://")
-		}
-		
-		slashIdx := strings.LastIndex(trimmed, "/")
-		if slashIdx == -1 {
-			// Default if not found
-			m.database = "test"
-		} else {
-			dbPart := trimmed[slashIdx+1:]
-			if qIdx := strings.Index(dbPart, "?"); qIdx != -1 {
-				dbPart = dbPart[:qIdx]
-			}
-			m.database = dbPart
-		}
-	}
+	m.database = ExtractDatabaseName(cfg.DSN, cfg.Options)
 
 	client, err := mongo.Connect(ctx, clientOpts)
 	if err != nil {

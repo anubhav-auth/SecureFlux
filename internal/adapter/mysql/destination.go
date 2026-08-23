@@ -29,7 +29,7 @@ func NewMySQLDestinationFactory(cfg adapter.AdapterConfig) (adapter.DestinationA
 	dest := &MySQLDestination{
 		colCache: make(map[string][]string),
 	}
-	if val, ok := cfg.Options["allow_insecure"]; ok && val == "true" {
+	if adapter.InsecureTLS(cfg.Options) {
 		dest.allowInsecure = true
 	}
 	if err := dest.Connect(context.Background(), cfg); err != nil {

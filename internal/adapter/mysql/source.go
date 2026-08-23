@@ -43,7 +43,7 @@ func NewMySQLSourceFactory(cfg adapter.AdapterConfig) (adapter.SourceAdapter, er
 	src := &MySQLSource{
 		// OPTIMIZATION: No local pool initialization needed
 	}
-	if val, ok := cfg.Options["allow_insecure"]; ok && val == "true" {
+	if adapter.InsecureTLS(cfg.Options) {
 		src.allowInsecure = true
 	}
 	if err := src.Connect(context.Background(), cfg); err != nil {

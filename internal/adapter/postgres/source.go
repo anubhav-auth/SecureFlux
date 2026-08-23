@@ -51,7 +51,7 @@ func (p *PostgresSource) Capabilities() adapter.SourceCapabilities {
 }
 
 func (p *PostgresSource) Connect(ctx context.Context, cfg adapter.AdapterConfig) error {
-	if val, ok := cfg.Options["allow_insecure"]; ok && val == "true" {
+	if adapter.InsecureTLS(cfg.Options) {
 		p.allowInsecure = true
 	}
 

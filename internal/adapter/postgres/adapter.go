@@ -30,7 +30,7 @@ func init() {
 
 	adapter.RegisterSource("postgres", "PostgreSQL", srcCaps, func(cfg adapter.AdapterConfig) (adapter.SourceAdapter, error) {
 		src := NewPostgresSource()
-		if val, ok := cfg.Options["allow_insecure"]; ok && val == "true" {
+		if adapter.InsecureTLS(cfg.Options) {
 			src.allowInsecure = true
 		}
 		return src, src.Connect(context.Background(), cfg)
